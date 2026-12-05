@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -80,6 +81,23 @@ struct vehicle_prediction_diagnostic_entry {
   unsigned provider_consistent_cycles_{};
 };
 
+// The fields that decide whether build() keeps an entry and where. Producers
+// with many candidate entries apply the retention rules on these keys first and
+// materialise only the entries that are kept.
+struct vehicle_prediction_diagnostic_key {
+  nigiri::transport transport_{nigiri::transport::invalid()};
+  std::string_view trip_id_{};
+  unsigned static_stop_sequence_{};
+  std::int64_t scheduled_timestamp_seconds_{};
+  vehicle_prediction_event_type event_type_{
+      vehicle_prediction_event_type::kArrival};
+  std::int64_t observed_at_seconds_{};
+  bool effective_gps_{false};
+};
+
+[[nodiscard]] vehicle_prediction_diagnostic_key diagnostic_key(
+    vehicle_prediction_diagnostic_entry const&);
+
 // Immutable and owned by the same published RT snapshot as the timetable it
 // describes. Entries are sorted by scheduled trip instance and GTFS stop
 // sequence, which makes endpoint lookups deterministic and allocation-free.
@@ -98,6 +116,14 @@ struct vehicle_prediction_diagnostics_store {
         std::vector<vehicle_prediction_diagnostic_entry>,
         std::int64_t now_seconds,
         limits);
+
+  // Indices of the keys build() keeps, in store order: expired and invalid
+  // keys are dropped, duplicates keep the newest observation (then the lowest
+  // index), and over max_entries_ effective GPS entries are kept first.
+  [[nodiscard]] static std::vector<std::size_t> retained(
+      std::span<vehicle_prediction_diagnostic_key const>,
+      std::int64_t now_seconds,
+      limits);
 
   [[nodiscard]] vehicle_prediction_diagnostic_entry const* find(
       nigiri::transport, unsigned static_stop_sequence) const;
