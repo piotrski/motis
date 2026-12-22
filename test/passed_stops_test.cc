@@ -14,6 +14,7 @@
 #include "gtfsrt/gtfs-realtime.pb.h"
 
 #include "utl/init_from.h"
+#include "utl/to_vec.h"
 
 #include "nigiri/rt/create_rt_timetable.h"
 #include "nigiri/rt/frun.h"
@@ -840,6 +841,22 @@ TEST(passed_stops, stand_in_vehicle_leaves_late_vehicle_of_block_alone) {
   auto const& next_stops = first.stopTimes_.front().nextStops_.value();
   EXPECT_EQ("test_s3", next_stops.back().stopId_);
   EXPECT_FALSE(next_stops.back().departure_.has_value());
+
+  auto const stop_ids = [](std::vector<api::Place> const& stops) {
+    return utl::to_vec(stops, [](api::Place const& p) { return *p.stopId_; });
+  };
+  auto const back_departure = stop_times_ep(
+      "/api/v6/stoptimes?stopId=test_s3&time=2019-05-01T10:00:00Z&n=1"
+      "&fetchStops=true");
+  ASSERT_EQ(1U, back_departure.stopTimes_.size());
+  EXPECT_EQ((std::vector<std::string>{"test_s2", "test_s1"}),
+            stop_ids(back_departure.stopTimes_.front().nextStops_.value()));
+  auto const back_arrival = stop_times_ep(
+      "/api/v6/stoptimes?stopId=test_s1&time=2019-05-01T10:00:00Z&n=1"
+      "&arriveBy=true&direction=LATER&fetchStops=true");
+  ASSERT_EQ(1U, back_arrival.stopTimes_.size());
+  EXPECT_EQ((std::vector<std::string>{"test_s3", "test_s2"}),
+            stop_ids(back_arrival.stopTimes_.front().previousStops_.value()));
 
   auto const res = utl::init_from<ep::gtfsrt>(d).value()(
       net::route_request{net::web_server::http_req_t{}}, false);

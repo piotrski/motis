@@ -620,7 +620,7 @@ std::vector<api::Place> other_stops_impl(n::rt::frun fr,
     return result;
   };
 
-  auto const orig_location = fr[fr.first_valid()].get_location_idx();
+  auto const orig_location = fr[0].get_location_idx();
   auto const vehicle_stops = fr.is_rt()
                                  ? fr.rtt_->active_stops(fr.rt_)
                                  : n::interval{n::stop_idx_t{0U}, fr.size()};
