@@ -11,6 +11,7 @@
 
 #include "nigiri/loader/gtfs/stop_seq_number_encoding.h"
 #include "nigiri/rt/frun.h"
+#include "nigiri/rt/rt_timetable.h"
 #include "nigiri/timetable.h"
 
 #include "motis/rt/vehicle_prediction_diagnostics.h"
@@ -61,6 +62,18 @@ std::optional<std::pair<trip_segment, trip_segment>> adjacent_segments(
     return std::nullopt;
   }
   return std::pair{*match, *adjacent};
+}
+
+// Whether another vehicle runs the block up to this trip.
+bool starts_vehicle_segment(n::rt_timetable const* rtt,
+                            n::transport const transport,
+                            n::interval<n::stop_idx_t> const& trip_range) {
+  if (rtt == nullptr || trip_range.from_ == 0U) {
+    return false;
+  }
+  auto const rt_transport = rtt->resolve_rt(transport, trip_range);
+  return rt_transport != n::rt_transport_idx_t::invalid() &&
+         rtt->active_stops(rt_transport).from_ == trip_range.from_;
 }
 
 bool is_shared_adjacent_terminal(n::rt::frun const& full,
@@ -157,6 +170,7 @@ incoming_leg_prediction_provenance incoming_provenance(
 
 continuation_groups collect_fresh_continuations(
     vehicle_prediction_diagnostics_store const& previous,
+    n::rt_timetable const* rtt,
     std::int64_t const now,
     std::int64_t const max_age) {
   auto grouped = continuation_groups{};
@@ -166,7 +180,9 @@ continuation_groups collect_fresh_continuations(
         !entry.trip_stop_range_.has_value() || !entry.gps_.has_value() ||
         !entry.gps_->reference_timestamp_seconds_.has_value() ||
         now < *entry.gps_->reference_timestamp_seconds_ ||
-        now - *entry.gps_->reference_timestamp_seconds_ > max_age) {
+        now - *entry.gps_->reference_timestamp_seconds_ > max_age ||
+        starts_vehicle_segment(rtt, entry.transport_,
+                               *entry.trip_stop_range_)) {
       continue;
     }
     grouped[{entry.transport_, entry.trip_id_}].push_back(&entry);
@@ -296,7 +312,8 @@ derive_vehicle_prediction_continuation(
     return std::nullopt;
   }
   auto const& [current, next] = *adjacent;
-  if (!is_shared_adjacent_terminal(full, current, next)) {
+  if (!is_shared_adjacent_terminal(full, current, next) ||
+      starts_vehicle_segment(current_run.rtt_, current_run.t_, next.range_)) {
     return std::nullopt;
   }
 
@@ -305,8 +322,9 @@ derive_vehicle_prediction_continuation(
   if (!expected_arrival.has_value()) {
     return std::nullopt;
   }
-  auto next_run = full;
-  next_run.stop_range_ = next.range_;
+  auto const next_run =
+      n::rt::frun{tt, current_run.rtt_,
+                  n::rt::run{.t_ = current_run.t_, .stop_range_ = next.range_}};
   auto const scheduled_departure =
       to_seconds(next_run[0].scheduled_time(n::event_type::kDep));
   auto const delay =
@@ -333,13 +351,14 @@ merge_retained_vehicle_prediction_continuations(
     vehicle_prediction_diagnostics_store const* const previous,
     std::vector<vehicle_prediction_cycle_result> current,
     std::int64_t const now_seconds,
-    std::int64_t const max_age_seconds) {
+    std::int64_t const max_age_seconds,
+    n::rt_timetable const* const rtt) {
   if (previous == nullptr) {
     return canonicalize_current_predictions(std::move(current));
   }
   current = canonicalize_current_predictions(std::move(current));
-  for (auto const& [key, entries] :
-       collect_fresh_continuations(*previous, now_seconds, max_age_seconds)) {
+  for (auto const& [key, entries] : collect_fresh_continuations(
+           *previous, rtt, now_seconds, max_age_seconds)) {
     if (entries.empty() || has_eligible_current_prediction(current, key) ||
         !consistent_continuation(entries)) {
       continue;

@@ -2108,7 +2108,8 @@ void run_rt_update(boost::asio::io_context& ioc,
                   std::chrono::duration_cast<std::chrono::seconds>(
                       now.time_since_epoch())
                       .count(),
-                  c.timetable_->vehicle_eta_->history_.max_age_seconds_);
+                  c.timetable_->vehicle_eta_->history_.max_age_seconds_,
+                  rtt.get());
               auto candidate_index =
                   std::map<std::pair<n::transport, std::string>, std::size_t>{};
               for (auto const [idx, candidate] : utl::enumerate(candidates)) {

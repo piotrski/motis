@@ -164,12 +164,13 @@ api::Itinerary trip::operator()(boost::urls::url_view const& url) const {
   fr.stop_range_.to_ = fr.size();
   fr.stop_range_.from_ = 0U;
   // By default the response covers the vehicle's whole block (every trip of
-  // the transport); v6 `withBlockLegs=false` keeps it to the requested trip.
+  // the transport it runs, other vehicles may run the rest); v6
+  // `withBlockLegs=false` keeps it to the requested trip.
   // The run always spans the transport (stop indices are absolute); the
   // range only sets where the leg is entered and left.
   auto const range =
       api_version < 6 || api::tripV6_params{url.params()}.withBlockLegs_
-          ? fr.stop_range_
+          ? (fr.is_rt() ? rtt->active_stops(fr.rt_) : fr.stop_range_)
           : requested_fr.stop_range_;
   auto const first = range.from_;
   auto const last = static_cast<n::stop_idx_t>(range.to_ - 1U);

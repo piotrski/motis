@@ -1031,6 +1031,137 @@ TEST(vehicle_prediction_continuation,
             next_leg_time + std::chrono::minutes{3});
 }
 
+TEST(vehicle_prediction_continuation, ends_where_another_vehicle_takes_over) {
+  auto fixture = prediction_fixture{};
+  auto const base_day = date::sys_days{date::year{2026} / 5 / 21};
+  auto rtt = n::rt::create_rt_timetable(*fixture.data_->tt_, base_day);
+  auto const source = fixture.data_->tags_->get_src("prediction");
+  auto const incoming = fixture.run();
+  auto const outgoing = fixture.run("continuation", "01:10");
+  rtt.split_transport(source, *fixture.data_->tt_, incoming.t_,
+                      outgoing.stop_range_.from_);
+  auto const terminal_scheduled =
+      to_seconds(outgoing[0U].scheduled_time(n::event_type::kDep));
+  auto const reference = terminal_scheduled - 60;
+  auto const batch = vehicle_prediction_batch{
+      .transport_ = incoming.t_,
+      .candidate_reference_timestamp_seconds_ = reference,
+      .predictions_ = {{.static_stop_sequence_ = 30U,
+                        .event_type_ = vehicle_prediction_event_type::kArrival,
+                        .scheduled_timestamp_seconds_ = terminal_scheduled,
+                        .predicted_timestamp_seconds_ =
+                            terminal_scheduled + 600,
+                        .delay_seconds_ = 600}},
+      .confidence_ = vehicle_prediction_confidence{.score_ = 0.8}};
+  auto const incoming_id = fixture.data_->tags_->id(
+      *fixture.data_->tt_, incoming[0], n::event_type::kDep);
+  auto const derive = [&](n::rt_timetable const* const x) {
+    return derive_vehicle_prediction_continuation(
+        *fixture.data_->tt_, *fixture.data_->tags_,
+        n::rt::frun{
+            *fixture.data_->tt_, x,
+            n::rt::run{.t_ = incoming.t_, .stop_range_ = incoming.stop_range_}},
+        "prediction", incoming_id, batch);
+  };
+  auto const continuation = derive(nullptr);
+  ASSERT_TRUE(continuation.has_value());
+  EXPECT_FALSE(derive(&rtt).has_value());
+
+  // Nor is a continuation from before the takeover kept.
+  auto entries = std::vector<vehicle_prediction_diagnostic_entry>{};
+  for (auto const& event : continuation->predictions_) {
+    entries.push_back(
+        {.transport_ = continuation->transport_,
+         .static_stop_sequence_ = event.static_stop_sequence_,
+         .event_type_ = event.event_type_,
+         .trip_id_ = continuation->trip_id_,
+         .trip_stop_range_ = continuation->trip_stop_range_,
+         .mode_ = continuation->mode_,
+         .observed_at_seconds_ = reference,
+         .scheduled_timestamp_seconds_ = event.scheduled_timestamp_seconds_,
+         .gps_ =
+             prediction_candidate_diagnostic{
+                 .source_ = vehicle_prediction_source::kGps,
+                 .predicted_timestamp_seconds_ =
+                     event.predicted_timestamp_seconds_,
+                 .delay_seconds_ = event.delay_seconds_,
+                 .confidence_ = continuation->confidence_,
+                 .reference_timestamp_seconds_ = reference},
+         .effective_ = {.source_ = vehicle_prediction_source::kGps,
+                        .predicted_timestamp_seconds_ =
+                            event.predicted_timestamp_seconds_,
+                        .delay_seconds_ = event.delay_seconds_},
+         .selected_source_ = vehicle_prediction_source::kGps,
+         .gps_context_ = vehicle_prediction_context::kIncomingBlockLeg,
+         .context_ = vehicle_prediction_context::kIncomingBlockLeg,
+         .incoming_leg_provenance_ = continuation->provenance_});
+  }
+  auto const store = vehicle_prediction_diagnostics_store::build(
+      true, std::move(entries), reference);
+  EXPECT_EQ(1U, merge_retained_vehicle_prediction_continuations(
+                    store.get(), {}, reference + 20, 300)
+                    .size());
+  EXPECT_TRUE(merge_retained_vehicle_prediction_continuations(
+                  store.get(), {}, reference + 20, 300, &rtt)
+                  .empty());
+}
+
+TEST(vehicle_prediction_overlay, late_vehicle_does_not_bound_its_stand_in) {
+  auto fixture = prediction_fixture{};
+  auto const base_day = date::sys_days{date::year{2026} / 5 / 21};
+  auto rtt = n::rt::create_rt_timetable(*fixture.data_->tt_, base_day);
+  auto const source = fixture.data_->tags_->get_src("prediction");
+  auto const incoming = fixture.run();
+  auto const outgoing = fixture.run("continuation", "01:10");
+  auto const terminal =
+      to_seconds(incoming[2U].scheduled_time(n::event_type::kArr));
+  auto const selected = std::array{
+      selected_vehicle_prediction_trip{
+          .transport_ = incoming.t_,
+          .source_ = source,
+          .trip_stop_range_ = incoming.stop_range_,
+          .predictions_ = {{.static_stop_sequence_ = 30U,
+                            .event_type_ =
+                                vehicle_prediction_event_type::kArrival,
+                            .scheduled_timestamp_seconds_ = terminal,
+                            .predicted_timestamp_seconds_ = terminal + 600,
+                            .delay_seconds_ = 600}}},
+      selected_vehicle_prediction_trip{
+          .transport_ = outgoing.t_,
+          .source_ = source,
+          .trip_stop_range_ = outgoing.stop_range_,
+          .predictions_ = {
+              {.static_stop_sequence_ = 10U,
+               .event_type_ = vehicle_prediction_event_type::kDeparture,
+               .scheduled_timestamp_seconds_ = terminal,
+               .predicted_timestamp_seconds_ = terminal + 60,
+               .delay_seconds_ = 60}}}};
+
+  auto one_vehicle = n::rt::create_rt_timetable(*fixture.data_->tt_, base_day);
+  auto one_vehicle_state = vehicle_prediction_overlay_state{};
+  EXPECT_EQ(0U,
+            apply_vehicle_prediction_overlay(*fixture.data_->tt_, one_vehicle,
+                                             selected, {}, one_vehicle_state)
+                .applied_trips_);
+
+  rtt.split_transport(source, *fixture.data_->tt_, incoming.t_,
+                      outgoing.stop_range_.from_);
+  auto state = vehicle_prediction_overlay_state{};
+  EXPECT_EQ(2U, apply_vehicle_prediction_overlay(*fixture.data_->tt_, rtt,
+                                                 selected, {}, state)
+                    .applied_trips_);
+  auto const delay = [&](n::rt::frun const& trip, n::stop_idx_t const stop,
+                         n::event_type const ev) {
+    auto const fr =
+        n::rt::frun{*fixture.data_->tt_, &rtt,
+                    n::rt::run{.t_ = trip.t_, .stop_range_ = trip.stop_range_}};
+    return fr[stop].delay(ev).count();
+  };
+  EXPECT_EQ(10, delay(incoming, 2U, n::event_type::kArr));
+  EXPECT_EQ(1, delay(outgoing, 0U, n::event_type::kDep));
+  EXPECT_EQ(0, delay(outgoing, 1U, n::event_type::kArr));
+}
+
 TEST(vehicle_prediction_overlay, bounds_complete_interlined_transports) {
   auto const first =
       n::transport{n::transport_idx_t{1U}, n::day_idx_t{1U}};

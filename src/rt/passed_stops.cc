@@ -126,7 +126,8 @@ std::optional<passed_stop_event> freeze(passed_stop_update_context const& ctx,
                                         std::string_view const trip_id,
                                         std::int64_t const omitted_at) {
   auto const& run = position.run_;
-  auto const previous_rt = ctx.previous_rtt_->resolve_rt(run.t_);
+  auto const previous_rt =
+      ctx.previous_rtt_->resolve_rt(run.t_, run.stop_range_);
   if (previous_rt == n::rt_transport_idx_t::invalid()) {
     return std::nullopt;
   }
@@ -201,7 +202,7 @@ void apply(passed_stop_update_context const& ctx,
            resolved_position const& position,
            passed_stop_store& store) {
   auto const& run = position.run_;
-  auto const rt_transport = rtt.resolve_rt(run.t_);
+  auto const rt_transport = rtt.resolve_rt(run.t_, run.stop_range_);
   auto const write = [&](n::stop_idx_t const stop_idx, n::event_type const ev,
                          n::unixtime_t const time) {
     if (rtt.unix_event_time(rt_transport, stop_idx, ev) == time) {
@@ -212,14 +213,16 @@ void apply(passed_stop_update_context const& ctx,
                        time - ctx.tt_.event_time(run.t_, stop_idx, ev));
   };
 
-  // Walk back from the vehicle's next event over the whole transport, to the
-  // second: each passed event takes its frozen time and no event may run
-  // later than the one after it, as the endpoints render them. The next
-  // event renders no earlier than its timetable minute or its exact GPS time.
+  // Walk back from the vehicle's next event over all the trips of the block it
+  // runs (not those of another vehicle before it), to the second: each passed
+  // event takes its frozen time and no event may run later than the one after
+  // it, as the endpoints render them. The next event renders no earlier than
+  // its timetable minute or its exact GPS time.
   // Frozen events render their stored seconds, which keep the clamped value
   // (a passed event only ever moves earlier); other events render their
   // timetable minute.
   auto const next = position.first_covered_;
+  auto const first = rtt.active_stops(rt_transport).from_;
   auto bound =
       to_seconds(rtt.unix_event_time(rt_transport, next, n::event_type::kArr));
   if (auto const gps =
@@ -227,10 +230,11 @@ void apply(passed_stop_update_context const& ctx,
       gps.has_value()) {
     bound = std::min(bound, *gps);
   }
-  for (auto stop_idx = static_cast<int>(next) - 1; stop_idx >= 0; --stop_idx) {
+  for (auto stop_idx = static_cast<int>(next) - 1; stop_idx >= first;
+       --stop_idx) {
     auto const idx = static_cast<n::stop_idx_t>(stop_idx);
     for (auto const ev : {n::event_type::kDep, n::event_type::kArr}) {
-      if (ev == n::event_type::kArr && idx == 0U) {
+      if (ev == n::event_type::kArr && idx == first) {
         continue;
       }
       auto const frozen = store.events_.find(event_key{run.t_, idx, ev});

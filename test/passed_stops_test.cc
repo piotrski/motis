@@ -23,6 +23,7 @@
 
 #include "motis/config.h"
 #include "motis/data.h"
+#include "motis/endpoints/gtfsrt.h"
 #include "motis/endpoints/stop_times.h"
 #include "motis/endpoints/trip.h"
 #include "motis/import.h"
@@ -70,6 +71,41 @@ N1,23:50:00,23:50:00,s1,1
 N1,23:55:00,23:55:00,s2,2
 N1,24:00:00,24:00:00,s3,3
 N1,24:10:00,24:10:00,s4,4
+
+# calendar_dates.txt
+service_id,date,exception_type
+S1,20190501,1
+)";
+
+// A block of two trips: s1 -> s2 -> s3, then back.
+constexpr auto kBlockGtfs = R"(
+# agency.txt
+agency_id,agency_name,agency_url,agency_timezone
+test,Test,https://example.test,UTC
+
+# stops.txt
+stop_id,stop_name,stop_lat,stop_lon
+s1,S1,50.00,19.90
+s2,S2,50.01,19.91
+s3,S3,50.02,19.92
+
+# routes.txt
+route_id,agency_id,route_short_name,route_type
+R1,test,1,3
+
+# trips.txt
+route_id,service_id,trip_id,block_id
+R1,S1,OUT,B
+R1,S1,BACK,B
+
+# stop_times.txt
+trip_id,arrival_time,departure_time,stop_id,stop_sequence
+OUT,10:00:00,10:00:00,s1,1
+OUT,10:10:00,10:10:00,s2,2
+OUT,10:20:00,10:20:00,s3,3
+BACK,10:22:00,10:22:00,s3,1
+BACK,10:30:00,10:30:00,s2,2
+BACK,10:40:00,10:40:00,s1,3
 
 # calendar_dates.txt
 service_id,date,exception_type
@@ -124,6 +160,20 @@ transit_realtime::FeedMessage feed(std::string const& trip_id,
     if (u.time_.has_value()) {
       stu->mutable_arrival()->set_time(at(*u.time_));
     }
+  }
+  return msg;
+}
+
+// The same feed with every trip of `parts`, each run by its own vehicle.
+transit_realtime::FeedMessage by_vehicles(
+    std::vector<transit_realtime::FeedMessage> const& parts) {
+  auto msg = parts.front();
+  msg.clear_entity();
+  for (auto const& part : parts) {
+    auto* const entity = msg.add_entity();
+    *entity = part.entity(0);
+    entity->mutable_trip_update()->mutable_vehicle()->set_id(
+        std::string{"vehicle-"}.append(entity->id()));
   }
   return msg;
 }
@@ -704,4 +754,101 @@ TEST(passed_stops, frozen_seconds_keep_chronology_with_next_event) {
   EXPECT_EQ("2019-05-01T10:07:00Z", stops[0].departurePrediction_->time_);
   EXPECT_EQ(api::PredictionStatusEnum::PASSED,
             stops[0].departurePrediction_->status_);
+}
+
+TEST(passed_stops, stand_in_vehicle_leaves_late_vehicle_of_block_alone) {
+  // OUT runs 15 min late, so another vehicle runs BACK on time: it passes its
+  // first stops while OUT is still on its way to the terminal.
+  constexpr auto kOut = "20190501_10:00_test_OUT";
+  constexpr auto kBack = "20190501_10:22_test_BACK";
+  auto f = fixture{"test/passed-stops-block-vehicles", kBlockGtfs};
+  auto const c1_now = kDay + 10h + 21min;
+  auto const c1 = f.run(
+      c1_now,
+      by_vehicles(
+          {feed("OUT", "10:00:00", {{.seq_ = 2U, .delay_ = 900}}, c1_now),
+           feed("BACK", "10:22:00", {{.seq_ = 1U, .delay_ = 0}}, c1_now)}),
+      nullptr);
+  auto const c2_now = kDay + 10h + 31min;
+  auto c2 = f.run(
+      c2_now,
+      by_vehicles(
+          {feed("OUT", "10:00:00", {{.seq_ = 3U, .delay_ = 900}}, c2_now),
+           feed("BACK", "10:22:00", {{.seq_ = 3U, .delay_ = 60}}, c2_now)}),
+      &c1);
+
+  auto const trip_time = [&](std::string const& trip_id,
+                             n::stop_idx_t const stop, n::event_type const ev) {
+    auto const [r, _] =
+        f.d_->tags_->get_trip(*f.d_->tt_, c2.rtt_.get(), trip_id);
+    auto const fr = n::rt::frun{*f.d_->tt_, c2.rtt_.get(), r};
+    return date::format("%H:%M", fr[stop].time(ev));
+  };
+  ASSERT_EQ(f.transport(c2, kOut), f.transport(c2, kBack));
+  EXPECT_EQ("10:25", trip_time(kOut, 1U, kArr));
+  EXPECT_EQ("10:25", trip_time(kOut, 1U, kDep));
+  EXPECT_EQ("10:35", trip_time(kOut, 2U, kArr));
+  EXPECT_EQ("10:22", trip_time(kBack, 0U, kDep));
+  EXPECT_EQ("10:30", trip_time(kBack, 1U, kArr));
+  EXPECT_EQ("10:41", trip_time(kBack, 2U, kArr));
+
+  auto& d = *f.d_;
+  d.init_rtt(kDay);
+  d.rt_->rtt_ = std::move(c2.rtt_);
+  d.rt_->passed_stops_ =
+      std::make_unique<passed_stop_store>(std::move(c2.store_));
+
+  // The response covers what the trip's vehicle runs, not the whole block.
+  auto const trip_ep = utl::init_from<ep::trip>(d).value();
+  auto const out = trip_ep(
+      "/api/v6/trip?tripId=20190501_10%3A00_test_OUT"
+      "&joinInterlinedLegs=false");
+  ASSERT_EQ(1U, out.legs_.size());
+  EXPECT_EQ(kOut, out.legs_.front().tripId_);
+  EXPECT_EQ("2019-05-01T10:35:00Z", out.endPrediction_->time_);
+  auto const back = trip_ep(
+      "/api/v6/trip?tripId=20190501_10%3A22_test_BACK"
+      "&joinInterlinedLegs=false");
+  ASSERT_EQ(1U, back.legs_.size());
+  EXPECT_EQ(kBack, back.legs_.front().tripId_);
+  EXPECT_EQ("2019-05-01T10:22:00Z", back.startPrediction_->time_);
+  EXPECT_EQ("2019-05-01T10:41:00Z", back.endPrediction_->time_);
+
+  // Each vehicle has one event at the terminal they share.
+  auto const stop_times_ep = utl::init_from<ep::stop_times>(d).value();
+  auto const departures = stop_times_ep(
+      "/api/v6/stoptimes?stopId=test_s3&time=2019-05-01T10:00:00Z&n=5");
+  ASSERT_EQ(1U, departures.stopTimes_.size());
+  EXPECT_EQ(kBack, departures.stopTimes_.front().tripId_);
+  EXPECT_EQ("2019-05-01T10:22:00Z",
+            departures.stopTimes_.front().selectedPrediction_->time_);
+  auto const arrivals = stop_times_ep(
+      "/api/v6/stoptimes?stopId=test_s3&time=2019-05-01T10:00:00Z&n=5"
+      "&arriveBy=true&direction=LATER");
+  ASSERT_EQ(1U, arrivals.stopTimes_.size());
+  EXPECT_EQ(kOut, arrivals.stopTimes_.front().tripId_);
+  EXPECT_FALSE(arrivals.stopTimes_.front().place_.departure_.has_value());
+  EXPECT_FALSE(departures.stopTimes_.front().place_.arrival_.has_value());
+  EXPECT_EQ("2019-05-01T10:35:00Z",
+            arrivals.stopTimes_.front().selectedPrediction_->time_);
+
+  auto const first = stop_times_ep(
+      "/api/v6/stoptimes?stopId=test_s1&time=2019-05-01T09:55:00Z&n=1"
+      "&fetchStops=true");
+  ASSERT_EQ(1U, first.stopTimes_.size());
+  ASSERT_EQ(kOut, first.stopTimes_.front().tripId_);
+  auto const& next_stops = first.stopTimes_.front().nextStops_.value();
+  EXPECT_EQ("test_s3", next_stops.back().stopId_);
+  EXPECT_FALSE(next_stops.back().departure_.has_value());
+
+  auto const res = utl::init_from<ep::gtfsrt>(d).value()(
+      net::route_request{net::web_server::http_req_t{}}, false);
+  auto exported = transit_realtime::FeedMessage{};
+  ASSERT_TRUE(exported.ParseFromString(
+      std::get<net::web_server::string_res_t>(res).body()));
+  ASSERT_EQ(2, exported.entity_size());
+  auto const& out_tu = exported.entity(0).trip_update();
+  auto const& back_tu = exported.entity(1).trip_update();
+  EXPECT_FALSE(out_tu.stop_time_update().rbegin()->has_departure());
+  EXPECT_FALSE(back_tu.stop_time_update().begin()->has_arrival());
 }

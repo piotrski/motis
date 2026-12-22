@@ -243,7 +243,11 @@ void add_rt_transports(n::timetable const& tt,
                        geo::box const& area,
                        std::vector<stop_pair>& runs) {
   auto const fr = n::rt::frun::from_rt(tt, &rtt, rt_t);
+  auto const stops = rtt.active_stops(rt_t);
   for (auto const [from, to] : utl::pairwise(fr)) {
+    if (!stops.contains(from.stop_idx_) || !stops.contains(to.stop_idx_)) {
+      continue;  // run by another vehicle
+    }
     auto const box = geo::make_box({from.pos(), to.pos()});
     if (!box.overlaps(area)) {
       continue;

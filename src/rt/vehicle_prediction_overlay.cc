@@ -171,7 +171,9 @@ std::optional<prepared_trip> prepare_updates(
         trip.trip_stop_range_->to_ > run.stop_range_.to_) {
       return std::nullopt;
     }
-    run.stop_range_ = *trip.trip_stop_range_;
+    run = n::rt::frun{tt, &rtt,
+                      n::rt::run{.t_ = trip.transport_,
+                                 .stop_range_ = *trip.trip_stop_range_}};
   }
   auto const stop_count = static_cast<n::stop_idx_t>(run.stop_range_.size());
   auto updates = std::vector<event_update>{};
@@ -286,20 +288,26 @@ bool valid_transport_chronology(n::timetable const& tt,
                                 n::rt_timetable const& rtt,
                                 n::transport const transport,
                                 std::span<prepared_trip const> const prepared) {
-  auto const run = n::rt::frun::from_t(tt, &rtt, transport);
-  auto const stop_count = static_cast<std::size_t>(run.stop_range_.size());
-  for (auto const [idx, _] : utl::enumerate(run)) {
-    auto const stop_idx = static_cast<n::stop_idx_t>(idx);
+  auto run = n::rt::frun::from_t(tt, &rtt, transport);
+  auto const stop_count = run.stop_range_.to_;
+  auto stops = run.is_rt() ? rtt.active_stops(run.rt_) : run.stop_range_;
+  for (auto stop_idx = n::stop_idx_t{0U}; stop_idx != stop_count; ++stop_idx) {
+    // Another vehicle runs the block from here: its times are its own.
+    if (stop_idx == stops.to_) {
+      --stop_idx;
+      run.rt_ = rtt.resolve_rt(transport, {stop_idx, stop_count});
+      stops = rtt.active_stops(run.rt_);
+    }
     auto const arrival =
-        idx == 0U
+        stop_idx == stops.from_
             ? effective_time(run, prepared, stop_idx, n::event_type::kDep)
             : effective_time(run, prepared, stop_idx, n::event_type::kArr);
     auto const departure =
-        idx + 1U == stop_count
+        stop_idx + 1U == stops.to_
             ? effective_time(run, prepared, stop_idx, n::event_type::kArr)
             : effective_time(run, prepared, stop_idx, n::event_type::kDep);
     if (arrival > departure ||
-        (idx + 1U != stop_count &&
+        (stop_idx + 1U != stops.to_ &&
          departure > effective_time(run, prepared,
                                     static_cast<n::stop_idx_t>(stop_idx + 1U),
                                     n::event_type::kArr))) {
@@ -316,7 +324,7 @@ void apply_prepared_trip(n::timetable const& tt,
                          vehicle_prediction_overlay_state& state,
                          rendered_event_index& index) {
   auto const& trip = *prepared.trip_;
-  auto rt_transport = rtt.resolve_rt(trip.transport_);
+  auto rt_transport = rtt.resolve_rt(trip.transport_, prepared.range_);
   if (rt_transport == n::rt_transport_idx_t::invalid()) {
     rt_transport = rtt.add_rt_transport(trip.source_, tt, trip.transport_);
   }
