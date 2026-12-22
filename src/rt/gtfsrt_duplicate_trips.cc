@@ -237,7 +237,7 @@ duplicate_trip_stats split_duplicate_trip_updates(
     auto updates = std::vector<run_update>{};
     for (auto const e : entities) {
       auto const& tu = e.msg_->entity(e.idx_).trip_update();
-      auto& u = updates.emplace_back(run_update{.entity_ = e});
+      auto& u = updates.emplace_back(run_update{.entity_ = e, .identity_ = {}});
       if (!tu.vehicle().id().empty()) {
         if (auto const it = reports.find(tu.vehicle().id());
             it != end(reports) && !it->second.ambiguous_) {
