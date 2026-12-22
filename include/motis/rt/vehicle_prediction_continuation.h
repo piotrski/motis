@@ -65,12 +65,14 @@ derive_vehicle_prediction_continuation(nigiri::timetable const&,
 
 // Keeps fresh incoming-leg predictions through the transition until direct
 // next-leg GPS is eligible. The returned candidates are ready for normal
-// provider/GPS selection.
+// provider/GPS selection. With `rtt`, a prediction is dropped once another
+// vehicle runs the next leg.
 [[nodiscard]] std::vector<vehicle_prediction_cycle_result>
 merge_retained_vehicle_prediction_continuations(
     vehicle_prediction_diagnostics_store const* previous,
     std::vector<vehicle_prediction_cycle_result> current,
     std::int64_t now_seconds,
-    std::int64_t max_age_seconds);
+    std::int64_t max_age_seconds,
+    nigiri::rt_timetable const* rtt = nullptr);
 
 }  // namespace motis

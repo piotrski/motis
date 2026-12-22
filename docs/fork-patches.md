@@ -6,7 +6,7 @@ This fork keeps `master` close to `upstream/master` and carries deployable runti
 
 ### nigiri base
 
-- `.pkg` pins `piotrski/nigiri@fix/gtfsrt-duplicated-trips` (`f47e494f`), the duplicated-trips patch below on top of `patches/upstream-1ccdf697` (`56b13d78`): upstream nigiri `1ccdf697` (#452, the same commit upstream MOTIS `4e2b1676a` uses) with the fork's GTFS-RT patches below rebased on top, plus `56b13d78`, which ports the fork's rt tests to `loader::load` after #450. The old pin was `fix/gtfsrt-adjacent-service-day` at `86e872d6`.
+- `.pkg` pins `piotrski/nigiri@fix/gtfsrt-block-vehicle-runs` (`6d852752`), the block-vehicles and duplicated-trips patches below on top of `patches/upstream-1ccdf697` (`56b13d78`): upstream nigiri `1ccdf697` (#452, the same commit upstream MOTIS `4e2b1676a` uses) with the fork's GTFS-RT patches below rebased on top, plus `56b13d78`, which ports the fork's rt tests to `loader::load` after #450. The old pin was `fix/gtfsrt-adjacent-service-day` at `86e872d6`.
 - Picked up with this base: update_lbs perf (`aadccd05`, #445), the bitfield copy fix (`e07e3bea`), compact timetable storage (#449 `8ab457b2`, #450 `012e623b`, #451 `49cdab21`), one trip id per trip (#452), route flags, `transport_mode_t` offsets, reflexive transfer times, and RT changes #419, #439 and #441.
 - `nigiri_bin_ver` goes from 33 to 37, so every deployment needs a full re-import.
 - Behavior changes picked up:
@@ -54,6 +54,18 @@ This fork keeps `master` close to `upstream/master` and carries deployable runti
 - Tests to run:
   - `nigiri-test --gtest_filter='duplicated_fixture.*:rt.*'`
   - `motis-test --gtest_filter='gtfsrt_duplicate_trips.*:passed_stops.*:vehicle_prediction*.*:motis_rt_update.*'`
+
+### GTFS-RT block trips by different vehicles
+
+- Status: still required while ZTP Kraków sends a stand-in vehicle to start a late vehicle's next trip. Not upstream.
+- Source: `piotrski/nigiri@fix/gtfsrt-block-vehicle-runs` (on top of `fix/gtfsrt-duplicated-trips`), which `.pkg` pins, and `fix/block-vehicle-runs` here (on top of the duplicate trip split)
+- Purpose: on 2026-12-22 line 139 (BH429) showed 16:38 at every stop, the arrival of the block's previous trip, which BR557 was running late. A block is one transport with one RT transport whose times may not go backwards, so the late vehicle's arrival raised the stand-in's times, and the stand-in's passed stops pulled the late vehicle's times down.
+- nigiri: before applying a message, `split_blocks_by_vehicle` compares the vehicles (plate, else id, else label) of consecutive reported trips of a block and calls `rt_timetable::split_transport` where they differ. Each vehicle's RT transport keeps all stops of the static transport, with those outside its segment closed. `resolve_rt(transport, stops)` finds a trip's RT transport; `resolve_rt(transport)` is the first vehicle's. `active_stops`/`is_active` say what an RT transport serves.
+- MOTIS: code that iterates an RT transport's stops must skip those that are not active (stop times, map, metrics, `/gtfsrt`), and code that starts from a trip must resolve with its stop range (passed stops, GPS overlay). GPS continuations end where another vehicle takes over. `/trip` returns the vehicle's part of the block.
+- Decision record: transit `docs/adr/0102-block-trips-of-different-vehicles-get-their-own-realtime-run.md`
+- Tests to run:
+  - `nigiri-test --gtest_filter='rt.block_*'`
+  - `motis-test --gtest_filter='passed_stops.*:vehicle_prediction*.*:motis.trip*:motis.stop_times'`
 
 ### GTFS-RT service day inference
 

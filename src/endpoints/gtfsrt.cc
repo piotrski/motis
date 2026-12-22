@@ -31,8 +31,13 @@ void add_trip_updates(n::timetable const& tt,
                       tag_lookup const& tags,
                       nigiri::rt::frun const& fr,
                       transit_realtime::FeedMessage& fm) {
+  auto const active =
+      fr.is_rt() ? fr.rtt_->active_stops(fr.rt_) : fr.stop_range_;
   fr.for_each_trip([&](n::trip_idx_t trip_idx,
                        n::interval<n::stop_idx_t> const subrange) {
+    if (subrange.from_ < active.from_ || subrange.to_ > active.to_) {
+      return;  // reported by the RT transport of its own vehicle
+    }
     auto fe = fm.add_entity();
     auto const trip_id = tags.id_fragments(
         tt, fr[subrange.from_ - fr.stop_range_.from_], n::event_type::kDep);
@@ -100,7 +105,9 @@ void add_trip_updates(n::timetable const& tt,
             std::chrono::duration_cast<std::chrono::seconds>(t).count());
       };
 
-      if (s.stop_idx_ != 0) {
+      if (s.stop_idx_ != 0 &&
+          (!fr.is_rt() ||
+           fr.rtt_->is_active(fr.rt_, s.stop_idx_, n::event_type::kArr))) {
         auto const arr_delay = s.delay(nigiri::event_type::kArr);
         if (arr_delay != last_delay || !fr.is_scheduled()) {
           set_stu();
@@ -110,7 +117,9 @@ void add_trip_updates(n::timetable const& tt,
           last_delay = arr_delay;
         }
       }
-      if (s.stop_idx_ != fr.size() - 1) {
+      if (s.stop_idx_ != fr.size() - 1 &&
+          (!fr.is_rt() ||
+           fr.rtt_->is_active(fr.rt_, s.stop_idx_, n::event_type::kDep))) {
         auto const dep_delay = s.delay(nigiri::event_type::kDep);
         if (dep_delay != last_delay || !fr.is_scheduled()) {
           set_stu();
