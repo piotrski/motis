@@ -178,8 +178,8 @@ std::string const& vehicle(gtfsrt::TripUpdate const* tu) {
 }
 
 // Minute precision: nigiri stores minutes.
-constexpr std::int64_t minute(std::int64_t const unix) {
-  return unix / 60 * 60;
+constexpr std::int64_t minute(std::int64_t const seconds) {
+  return seconds / 60 * 60;
 }
 
 // Pushes BH411's TripUpdate for …075 an hour late, so PR773 is closer to
