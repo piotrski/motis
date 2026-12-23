@@ -71,7 +71,7 @@ This fork keeps `master` close to `upstream/master` and carries deployable runti
 
 - Status: still required while feeds list only the stops ahead of a vehicle (ZTP Kraków). Not upstream.
 - Source: `piotrski/nigiri@fix/gtfsrt-early-vehicle-bound` (on top of `fix/gtfsrt-block-vehicle-runs`), which `.pkg` pins
-- Purpose: a vehicle running early was shown at the scheduled time of the last stop it had passed, because stops the feed no longer lists stay on schedule and held all later ones. Only events with real-time information hold later ones now. Events without run to schedule, but not after the next event with information. Stops listed as `NO_DATA` are still ahead: they keep their schedule and hold later ones, too.
+- Purpose: a vehicle running early was shown at the scheduled time of the last stop it had passed, because stops the feed no longer lists stay on schedule and held all later ones. Only events with real-time information hold later ones now. Events without run to schedule, but not after the next event with information. Stops listed as `NO_DATA` are still ahead: they keep their schedule and hold later ones, too. `rt_timetable::rt_transport_reported_` keeps each event as the feed reported it next to the time shown, so on a reused `rt_timetable` a held event goes back once the event that held it changes.
 - Differs from upstream: `rt.gtfs_rt_relative` expected the old behaviour (an update 90 minutes early was cut to the schedule of the stop before it) and changed with it.
 - Decision record: transit `docs/adr/0116-early-vehicles-and-trip-progress.md`
 - Tests to run:

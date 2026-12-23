@@ -1,7 +1,7 @@
 [nigiri]
   url=https://github.com/piotrski/nigiri.git
   branch=fix/gtfsrt-early-vehicle-bound
-  commit=cb69455c4c1d23fcb146575049166ef92f028f85
+  commit=9b6b58e3462b9df5d03468ebcbb4fa1789e849c7
 [cista]
   url=git@github.com:felixguendling/cista.git
   branch=master
