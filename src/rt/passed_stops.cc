@@ -33,6 +33,23 @@ vehicle_prediction_event_type to_prediction_event(n::event_type const ev) {
                                    : vehicle_prediction_event_type::kDeparture;
 }
 
+// A vehicle this far ahead of a stop has not passed it, whatever the feed said
+// before. Closer than that, a stop that comes back is GPS noise around it.
+constexpr auto const kNotPassedLead = std::int64_t{120};
+
+// Whether two vehicles are known to differ: the first field both have, by how
+// well it identifies the vehicle (as in nigiri's split of blocks by vehicle).
+bool is_other_vehicle(transit_realtime::VehicleDescriptor const& a,
+                      transit_realtime::VehicleDescriptor const& b) {
+  if (!a.license_plate().empty() && !b.license_plate().empty()) {
+    return a.license_plate() != b.license_plate();
+  }
+  if (!a.id().empty() && !b.id().empty()) {
+    return a.id() != b.id();
+  }
+  return !a.label().empty() && !b.label().empty() && a.label() != b.label();
+}
+
 struct resolved_position {
   n::rt::run run_;
   std::vector<unsigned> sequences_;
@@ -61,12 +78,18 @@ std::optional<resolved_position> resolve_position(
   // Same matching as nigiri's update_run: stop_sequence where the feed has
   // it, the scheduled stop_id otherwise (ZTP trams send stop_id only). A
   // stop_id can be visited twice (loops): search from where the vehicle was
-  // last cycle, and never move back on an ambiguous stop_id match.
-  auto const previous_first = ctx.previous_ == nullptr
-                                  ? std::optional<n::stop_idx_t>{}
-                                  : [&]() -> std::optional<n::stop_idx_t> {
-    auto const it = ctx.previous_->first_covered_.find(
-        trip_key{run.t_, run.stop_range_.from_});
+  // last cycle. Another vehicle on the trip starts from its own position.
+  auto const previous_first = [&]() -> std::optional<n::stop_idx_t> {
+    if (ctx.previous_ == nullptr) {
+      return std::nullopt;
+    }
+    auto const key = trip_key{run.t_, run.stop_range_.from_};
+    auto const vehicle = ctx.previous_->vehicles_.find(key);
+    if (vehicle != end(ctx.previous_->vehicles_) &&
+        is_other_vehicle(vehicle->second, position.vehicle_)) {
+      return std::nullopt;
+    }
+    auto const it = ctx.previous_->first_covered_.find(key);
     return it == end(ctx.previous_->first_covered_) ? std::nullopt
                                                     : std::optional{it->second};
   }();
@@ -94,13 +117,26 @@ std::optional<resolved_position> resolve_position(
                                    run.stop_range_.from_ + i)};
     }
   }
-  if (by_stop_id && previous_first.has_value() &&
-      std::ranges::any_of(std::views::iota(n::stop_idx_t{0U}, search_from),
-                          matches)) {
-    // Only an earlier visit matches: keep the vehicle where it was.
-    return resolved_position{.run_ = run,
-                             .sequences_ = std::move(sequences),
-                             .first_covered_ = *previous_first};
+  for (auto i = n::stop_idx_t{0U}; i < search_from; ++i) {
+    if (!matches(i)) {
+      continue;
+    }
+    // Only an earlier visit matches: the vehicle was reported too far ahead if
+    // it is still to reach the last stop it was said to have passed, otherwise
+    // keep it where it was.
+    auto const last_passed = static_cast<n::stop_idx_t>(*previous_first - 1U);
+    auto const passes_at = to_seconds(
+        rtt.unix_event_time(run.rt_, last_passed, n::event_type::kDep));
+    auto const reported_at =
+        std::min(position.reported_at_seconds_.value_or(ctx.now_seconds_),
+                 ctx.now_seconds_);
+    return resolved_position{
+        .run_ = run,
+        .sequences_ = std::move(sequences),
+        .first_covered_ =
+            passes_at - reported_at > kNotPassedLead
+                ? static_cast<n::stop_idx_t>(run.stop_range_.from_ + i)
+                : *previous_first};
   }
   return std::nullopt;
 }
@@ -294,7 +330,8 @@ std::vector<trip_update_position> trip_update_positions(
          .reported_at_seconds_ =
              update.timestamp() != 0U
                  ? std::optional{static_cast<std::int64_t>(update.timestamp())}
-                 : header_timestamp});
+                 : header_timestamp,
+         .vehicle_ = update.vehicle()});
   }
   return positions;
 }
@@ -331,6 +368,7 @@ passed_stop_store update_passed_stops(
     auto const& run = r->run_;
     auto const key = trip_key{run.t_, run.stop_range_.from_};
     store.first_covered_.insert_or_assign(key, r->first_covered_);
+    store.vehicles_.insert_or_assign(key, position.vehicle_);
 
     auto const previous_first =
         ctx.previous_ == nullptr

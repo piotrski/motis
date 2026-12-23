@@ -869,3 +869,155 @@ TEST(passed_stops, stand_in_vehicle_leaves_late_vehicle_of_block_alone) {
   EXPECT_FALSE(out_tu.stop_time_update().rbegin()->has_departure());
   EXPECT_FALSE(back_tu.stop_time_update().begin()->has_arrival());
 }
+
+namespace {
+
+// T1 as a feed with stop_ids only reports it (ZTP Kraków).
+transit_realtime::FeedMessage by_vehicle(
+    std::string const& vehicle,
+    std::vector<std::pair<std::string, date::sys_seconds>> const& arrivals,
+    date::sys_seconds const now) {
+  auto msg = feed("T1", "10:00:00",
+                  utl::to_vec(arrivals,
+                              [](auto const& a) {
+                                return stop_update{.stop_id_ = a.first,
+                                                   .time_ = a.second};
+                              }),
+                  now);
+  msg.mutable_entity(0)->mutable_trip_update()->mutable_vehicle()->set_id(
+      vehicle);
+  return msg;
+}
+
+}  // namespace
+
+// Kraków line 300 on 2026-12-23: another bus was put on the 20:23 departure
+// near its last stop at 18:40. When its own bus was back, the trip still
+// showed as departed at 18:40.
+TEST(passed_stops, other_vehicle_starts_from_its_own_position) {
+  auto f = fixture{"test/passed_stops_other_vehicle"};
+  auto const c1 = f.run(kDay + 9h,
+                        by_vehicle("own",
+                                   {{"s1", kDay + 10h},
+                                    {"s2", kDay + 10h + 5min},
+                                    {"s3", kDay + 10h + 10min},
+                                    {"s4", kDay + 10h + 15min}},
+                                   kDay + 9h),
+                        nullptr);
+  auto const c2 = f.run(
+      kDay + 9h + 1min,
+      by_vehicle("other", {{"s4", kDay + 9h + 2min}}, kDay + 9h + 1min), &c1);
+  EXPECT_EQ("09:01", f.time(c2, kT1, 0U, kDep));
+
+  auto const c3 = f.run(kDay + 9h + 2min,
+                        by_vehicle("own",
+                                   {{"s1", kDay + 10h},
+                                    {"s2", kDay + 10h + 5min},
+                                    {"s3", kDay + 10h + 10min},
+                                    {"s4", kDay + 10h + 15min}},
+                                   kDay + 9h + 2min),
+                        &c2);
+  EXPECT_EQ("10:00", f.time(c3, kT1, 0U, kDep));
+  EXPECT_EQ("10:05", f.time(c3, kT1, 1U, kArr));
+  EXPECT_EQ("10:15", f.time(c3, kT1, 3U, kArr));
+  EXPECT_TRUE(c3.store_.events_.empty());
+}
+
+// A stand-in behind the vehicle it replaces, already close to its next stop.
+TEST(passed_stops, stand_in_behind_the_replaced_vehicle) {
+  auto f = fixture{"test/passed_stops_stand_in_behind"};
+  auto const c1 = f.run(kDay + 10h + 4min,
+                        by_vehicle("own",
+                                   {{"s2", kDay + 10h + 5min},
+                                    {"s3", kDay + 10h + 10min},
+                                    {"s4", kDay + 10h + 15min}},
+                                   kDay + 10h + 4min),
+                        nullptr);
+  auto const c2 = f.run(
+      kDay + 10h + 11min,
+      by_vehicle("own", {{"s4", kDay + 10h + 15min}}, kDay + 10h + 11min), &c1);
+  auto const c3 =
+      f.run(kDay + 10h + 12min,
+            by_vehicle("stand-in",
+                       {{"s3", kDay + 10h + 13min}, {"s4", kDay + 10h + 18min}},
+                       kDay + 10h + 12min),
+            &c2);
+  EXPECT_EQ("10:05", f.time(c3, kT1, 1U, kArr));
+  EXPECT_EQ("10:13", f.time(c3, kT1, 2U, kArr));
+  EXPECT_EQ("10:18", f.time(c3, kT1, 3U, kArr));
+}
+
+// The feed puts a vehicle at the end of its later trip and takes that back:
+// it cannot have passed a stop it is still to reach much later.
+TEST(passed_stops, same_vehicle_returns_to_a_stop_far_ahead) {
+  auto f = fixture{"test/passed_stops_same_vehicle_returns"};
+  auto const whole_trip =
+      std::vector<std::pair<std::string, date::sys_seconds>>{
+          {"s1", kDay + 10h},
+          {"s2", kDay + 10h + 5min},
+          {"s3", kDay + 10h + 10min},
+          {"s4", kDay + 10h + 15min}};
+  auto const c1 =
+      f.run(kDay + 9h + 30min, by_vehicle("bus", whole_trip, kDay + 9h + 30min),
+            nullptr);
+  auto const c2 = f.run(
+      kDay + 9h + 31min,
+      by_vehicle("bus", {{"s4", kDay + 9h + 32min}}, kDay + 9h + 31min), &c1);
+  auto const c3 = f.run(kDay + 9h + 32min,
+                        by_vehicle("bus", whole_trip, kDay + 9h + 32min), &c2);
+  EXPECT_EQ("10:00", f.time(c3, kT1, 0U, kDep));
+  EXPECT_EQ("10:15", f.time(c3, kT1, 3U, kArr));
+}
+
+// A bus reported at the end of its trip starts the trip again: it is about to
+// reach the first stop, but far from the last one it was said to have passed.
+TEST(passed_stops, same_vehicle_runs_the_trip_again) {
+  auto f = fixture{"test/passed_stops_same_vehicle_again"};
+  auto const c1 = f.run(kDay + 10h + 11min,
+                        by_vehicle("bus",
+                                   {{"s3", kDay + 10h + 12min},
+                                    {"s4", kDay + 10h + 15min}},
+                                   kDay + 10h + 11min),
+                        nullptr);
+  auto const c2 = f.run(
+      kDay + 10h + 13min,
+      by_vehicle("bus", {{"s4", kDay + 10h + 15min}}, kDay + 10h + 13min), &c1);
+  auto const c3 = f.run(kDay + 10h + 20min,
+                        by_vehicle("bus",
+                                   {{"s2", kDay + 10h + 21min},
+                                    {"s3", kDay + 10h + 26min},
+                                    {"s4", kDay + 10h + 31min}},
+                                   kDay + 10h + 20min),
+                        &c2);
+  EXPECT_EQ("10:21", f.time(c3, kT1, 1U, kArr));
+  EXPECT_EQ("10:26", f.time(c3, kT1, 2U, kArr));
+  EXPECT_EQ("10:31", f.time(c3, kT1, 3U, kArr));
+}
+
+// GPS noise around a stop: the feed lists the stop just passed once more.
+TEST(passed_stops, noisy_vehicle_does_not_move_back) {
+  auto f = fixture{"test/passed_stops_noisy_vehicle"};
+  auto const c1 = f.run(kDay + 10h + 6min,
+                        by_vehicle("bus",
+                                   {{"s2", kDay + 10h + 7min},
+                                    {"s3", kDay + 10h + 12min},
+                                    {"s4", kDay + 10h + 17min}},
+                                   kDay + 10h + 6min),
+                        nullptr);
+  auto const c2 =
+      f.run(kDay + 10h + 8min,
+            by_vehicle("bus",
+                       {{"s3", kDay + 10h + 12min}, {"s4", kDay + 10h + 17min}},
+                       kDay + 10h + 8min),
+            &c1);
+  EXPECT_EQ("10:07", f.time(c2, kT1, 1U, kArr));
+  auto const c3 = f.run(kDay + 10h + 9min,
+                        by_vehicle("bus",
+                                   {{"s2", kDay + 10h + 10min},
+                                    {"s3", kDay + 10h + 13min},
+                                    {"s4", kDay + 10h + 18min}},
+                                   kDay + 10h + 9min),
+                        &c2);
+  EXPECT_EQ("10:07", f.time(c3, kT1, 1U, kArr));
+  EXPECT_EQ("10:13", f.time(c3, kT1, 2U, kArr));
+}

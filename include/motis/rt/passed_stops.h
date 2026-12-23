@@ -39,6 +39,7 @@ struct trip_update_position {
   std::optional<std::uint32_t> first_stop_sequence_{};
   std::optional<std::string> first_stop_id_{};
   std::optional<std::int64_t> reported_at_seconds_{};
+  transit_realtime::VehicleDescriptor vehicle_{};
 };
 
 [[nodiscard]] std::vector<trip_update_position> trip_update_positions(
@@ -89,6 +90,9 @@ struct passed_stop_store {
   // Only stops covered in the previous cycle can be frozen, so stops passed
   // before MOTIS saw the trip never get a made-up time.
   std::map<trip_key, nigiri::stop_idx_t> first_covered_{};
+  // The vehicle each position belongs to. Another vehicle on the trip has a
+  // position of its own.
+  std::map<trip_key, transit_realtime::VehicleDescriptor> vehicles_{};
 };
 
 struct passed_stop_update_context {
