@@ -31,13 +31,17 @@ namespace motis {
 struct tag_lookup;
 
 // Where a GTFS-RT TripUpdate starts: feeds such as ZTP Kraków only describe
-// the stops a vehicle has not passed yet, so the first stop time update marks
-// the vehicle's position on its trip.
+// the stops a vehicle has not passed yet, so the first stop time update that is
+// for a stop of the trip marks the vehicle's position on it.
 struct trip_update_position {
+  struct listed_stop {
+    std::optional<std::uint32_t> sequence_{};
+    std::optional<std::string> id_{};
+  };
+
   nigiri::source_idx_t src_{nigiri::source_idx_t::invalid()};
   transit_realtime::TripDescriptor trip_{};
-  std::optional<std::uint32_t> first_stop_sequence_{};
-  std::optional<std::string> first_stop_id_{};
+  std::vector<listed_stop> stops_{};
   std::optional<std::int64_t> reported_at_seconds_{};
   transit_realtime::VehicleDescriptor vehicle_{};
 };

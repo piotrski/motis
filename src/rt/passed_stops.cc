@@ -93,10 +93,7 @@ std::optional<resolved_position> resolve_position(
     sequences.push_back(static_cast<unsigned>(sequence));
   }
 
-  // Same matching as nigiri's update_run: stop_sequence where the feed has
-  // it, the scheduled stop_id otherwise (ZTP trams send stop_id only). A
-  // stop_id can be visited twice (loops): search from where the vehicle was
-  // last cycle. Another vehicle on the trip starts from its own position.
+  // Another vehicle on the trip starts from its own position.
   auto const previous_first = [&]() -> std::optional<n::stop_idx_t> {
     if (ctx.previous_ == nullptr) {
       return std::nullopt;
@@ -113,22 +110,47 @@ std::optional<resolved_position> resolve_position(
   }();
   auto const location_seq =
       ctx.tt_.route_location_seq_[ctx.tt_.transport_route_[run.t_.t_idx_]];
-  auto const matches = [&](n::stop_idx_t const i) {
-    if (position.first_stop_sequence_.has_value()) {
-      return *position.first_stop_sequence_ == sequences[i];
-    }
+  auto const stop_id = [&](n::stop_idx_t const i) {
     auto const stop_idx = static_cast<n::stop_idx_t>(run.stop_range_.from_ + i);
     auto const location = n::stop{location_seq[stop_idx]}.location_idx();
-    return position.first_stop_id_.has_value() &&
-           *position.first_stop_id_ == ctx.tt_.locations_.ids_[location].view();
+    return ctx.tt_.locations_.ids_[location].view();
   };
-  auto const by_stop_id = !position.first_stop_sequence_.has_value();
+
+  // Same matching as nigiri's update_run: by stop_sequence, or by the scheduled
+  // stop_id if the feed has no sequence (ZTP trams) or the trip visits the stop
+  // only once. nigiri skips updates for other stops.
+  auto const n_stops = static_cast<n::stop_idx_t>(sequences.size());
+  auto const all_stops = std::views::iota(n::stop_idx_t{0U}, n_stops);
+  auto const is_unique = [&](std::string_view const id) {
+    return std::ranges::count_if(all_stops, [&](n::stop_idx_t const i) {
+             return stop_id(i) == id;
+           }) == 1;
+  };
+  auto const matches = [&](trip_update_position::listed_stop const& listed,
+                           n::stop_idx_t const i) {
+    return (listed.sequence_.has_value() &&
+            *listed.sequence_ == sequences[i]) ||
+           (listed.id_.has_value() && *listed.id_ == stop_id(i) &&
+            (!listed.sequence_.has_value() || is_unique(*listed.id_)));
+  };
+  auto const first_listed =
+      std::ranges::find_if(position.stops_, [&](auto const& listed) {
+        return std::ranges::any_of(all_stops, [&](n::stop_idx_t const i) {
+          return matches(listed, i);
+        });
+      });
+  if (first_listed == end(position.stops_)) {
+    return std::nullopt;
+  }
+
+  // A stop_id can be visited twice (loops): search from where the vehicle was
+  // last cycle.
   auto const search_from =
-      by_stop_id && previous_first.has_value()
+      !first_listed->sequence_.has_value() && previous_first.has_value()
           ? static_cast<n::stop_idx_t>(*previous_first - run.stop_range_.from_)
           : n::stop_idx_t{0U};
-  for (auto i = search_from; i < sequences.size(); ++i) {
-    if (matches(i)) {
+  for (auto i = search_from; i < n_stops; ++i) {
+    if (matches(*first_listed, i)) {
       return resolved_position{.run_ = run,
                                .sequences_ = std::move(sequences),
                                .first_covered_ = static_cast<n::stop_idx_t>(
@@ -137,7 +159,7 @@ std::optional<resolved_position> resolve_position(
     }
   }
   for (auto i = n::stop_idx_t{0U}; i < search_from; ++i) {
-    if (!matches(i)) {
+    if (!matches(*first_listed, i)) {
       continue;
     }
     // Only an earlier visit matches: the vehicle was reported too far ahead if
@@ -153,14 +175,19 @@ std::optional<resolved_position> resolve_position(
     if (passes_at - reported_at(ctx, position) <= kNotPassedLead) {
       return result;
     }
-    // The time as sent: one report read again in later cycles does not confirm
-    // itself, not even if it is from the future.
-    auto const sent_at =
-        position.reported_at_seconds_.value_or(ctx.now_seconds_);
     auto const since = ctx.previous_->behind_since_.find(
         trip_key{run.t_, run.stop_range_.from_});
-    result.behind_since_ =
-        since == end(ctx.previous_->behind_since_) ? sent_at : since->second;
+    if (since != end(ctx.previous_->behind_since_)) {
+      result.behind_since_ = since->second;
+    }
+    // The time as sent: one report read again in later cycles does not confirm
+    // itself, not even if it is from the future. Without a time, it cannot be
+    // told from a new one, so it says nothing about how long.
+    if (!position.reported_at_seconds_.has_value()) {
+      return result;
+    }
+    auto const sent_at = *position.reported_at_seconds_;
+    result.behind_since_ = result.behind_since_.value_or(sent_at);
     if (sent_at - *result.behind_since_ >= kMoveBackAfter) {
       result.first_covered_ =
           static_cast<n::stop_idx_t>(run.stop_range_.from_ + i);
@@ -344,19 +371,19 @@ std::vector<trip_update_position> trip_update_positions(
           td.has_start_time())) {
       continue;  // nigiri cannot resolve it either
     }
-    auto const& first = update.stop_time_update(0);
-    if (!first.has_stop_sequence() && !first.has_stop_id()) {
-      continue;
+    auto stops = std::vector<trip_update_position::listed_stop>{};
+    for (auto const& stop : update.stop_time_update()) {
+      stops.push_back({.sequence_ = stop.has_stop_sequence()
+                                        ? std::optional{stop.stop_sequence()}
+                                        : std::nullopt,
+                       .id_ = stop.has_stop_id()
+                                  ? std::optional{stop.stop_id()}
+                                  : std::nullopt});
     }
     positions.push_back(
         {.src_ = src,
          .trip_ = update.trip(),
-         .first_stop_sequence_ = first.has_stop_sequence()
-                                     ? std::optional{first.stop_sequence()}
-                                     : std::nullopt,
-         .first_stop_id_ = first.has_stop_id()
-                               ? std::optional{first.stop_id()}
-                               : std::nullopt,
+         .stops_ = std::move(stops),
          .reported_at_seconds_ =
              update.timestamp() != 0U
                  ? std::optional{static_cast<std::int64_t>(update.timestamp())}
