@@ -497,7 +497,9 @@ std::vector<n::rt::run> get_events(
           if (n::stop{s}.location_idx() == x &&
               ((ev_type == n::event_type::kDep &&
                 stop_idx != location_seq.size() - 1U) ||
-               (ev_type == n::event_type::kArr && stop_idx != 0U))) {
+               (ev_type == n::event_type::kArr && stop_idx != 0U)) &&
+              rtt->is_active(rt_t, static_cast<n::stop_idx_t>(stop_idx),
+                             ev_type)) {
             if (!with_scheduled_skipped_stops) {
               auto const fr = n::rt::frun{
                   tt, rtt,
@@ -618,10 +620,13 @@ std::vector<api::Place> other_stops_impl(n::rt::frun fr,
     return result;
   };
 
-  auto const orig_location = fr[fr.first_valid()].get_location_idx();
+  auto const orig_location = fr[0].get_location_idx();
+  auto const vehicle_stops = fr.is_rt()
+                                 ? fr.rtt_->active_stops(fr.rt_)
+                                 : n::interval{n::stop_idx_t{0U}, fr.size()};
   if (ev_type == nigiri::event_type::kDep) {
     ++fr.stop_range_.from_;
-    fr.stop_range_.to_ = fr.size();
+    fr.stop_range_.to_ = vehicle_stops.to_;
     // Return next stops until one stop before the loop closes
     auto const it =
         utl::find_if(fr, [orig_location](n::rt::run_stop const& stop) {
@@ -632,7 +637,7 @@ std::vector<api::Place> other_stops_impl(n::rt::frun fr,
                                             "Departure is last stop in trip");
     return result;
   } else {
-    fr.stop_range_.from_ = 0;
+    fr.stop_range_.from_ = vehicle_stops.from_;
     --fr.stop_range_.to_;
     // Return previous stops beginning one stop before the loop closes
     auto const it = std::find_if(
@@ -961,6 +966,13 @@ api::stoptimes_response stop_times::operator()(
             auto const s = fr[0];
             auto const& agency = s.get_provider(ev_type);
             auto const run_cancelled = fr.is_cancelled();
+            auto const has_event = [&](n::event_type const ev) {
+              if (fr.is_rt()) {
+                return rtt->is_active(fr.rt_, s.stop_idx_, ev);
+              }
+              return ev == n::event_type::kArr ? s.stop_idx_ != 0U
+                                               : s.stop_idx_ != fr.size() - 1U;
+            };
             auto place = to_place(&tt_, &tags_, canonical_stop_registry_, w_,
                                   pl_, matches_, ae_, tz_, query.language_, s);
             if (query.withAlerts_) {
@@ -971,11 +983,11 @@ api::stoptimes_response stop_times::operator()(
                                               : n::event_type::kDep},
                              true, query.language_);
             }
-            if (fr.stop_range_.from_ != 0U) {
+            if (has_event(n::event_type::kArr)) {
               place.arrival_ = {s.time(n::event_type::kArr)};
               place.scheduledArrival_ = {s.scheduled_time(n::event_type::kArr)};
             }
-            if (fr.stop_range_.from_ != fr.size() - 1U) {
+            if (has_event(n::event_type::kDep)) {
               place.departure_ = {s.time(n::event_type::kDep)};
               place.scheduledDeparture_ = {
                   s.scheduled_time(n::event_type::kDep)};

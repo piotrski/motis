@@ -63,13 +63,15 @@ void update_all_runs_metrics(nigiri::timetable const& tt,
       if (!fr.is_scheduled()) {
         continue;
       }
-      auto const active = n::interval{
-          fr[0].time(n::event_type::kDep),
-          fr[static_cast<n::stop_idx_t>(fr.stop_range_.size() - 1)].time(
-              n::event_type::kArr) +
-              n::unixtime_t::duration{1}};
+      auto const stops = rtt->active_stops(rt_t);
+      auto const active =
+          n::interval{fr[stops.from_].time(n::event_type::kDep),
+                      fr[static_cast<n::stop_idx_t>(stops.to_ - 1U)].time(
+                          n::event_type::kArr) +
+                          n::unixtime_t::duration{1}};
       if (active.overlaps(time_interval)) {
-        auto const provider_idx = fr[0].get_provider_idx(n::event_type::kDep);
+        auto const provider_idx =
+            fr[stops.from_].get_provider_idx(n::event_type::kDep);
         if (provider_idx != n::provider_idx_t::invalid()) {
           metric_by_agency.at(provider_idx.v_).first.get().Increment();
           metric_by_agency.at(provider_idx.v_).second.get().Increment();
