@@ -1125,6 +1125,54 @@ TEST(passed_stops, stale_reports_do_not_move_vehicle_back) {
   EXPECT_EQ("10:25", f.time(c6, kT1, 2U, kArr));
 }
 
+// Clocks differ and reports arrive again or out of order: the reports' own times
+// decide which one is newer.
+TEST(passed_stops, move_back_follows_the_order_of_the_reports) {
+  auto f = fixture{"test/passed_stops_report_order"};
+  auto const t = kDay + 10h + 12min;
+  auto const at_s4 = [](date::sys_seconds const sent) {
+    return by_vehicle("bus", {{"s4", kDay + 10h + 16min}}, sent);
+  };
+  auto const back = [](date::sys_seconds const sent) {
+    return by_vehicle("bus",
+                      {{"s2", kDay + 10h + 20min},
+                       {"s3", kDay + 10h + 25min},
+                       {"s4", kDay + 10h + 30min}},
+                      sent);
+  };
+  auto const c1 = f.run(t - 1min,
+                        by_vehicle("bus",
+                                   {{"s3", kDay + 10h + 11min},
+                                    {"s4", kDay + 10h + 16min}},
+                                   t - 1min),
+                        nullptr);
+
+  // Both are older than the report from a clock that runs ahead.
+  auto const ahead = f.run(t, at_s4(t + 1min), &c1);
+  auto const older = f.run(t + 15s, back(t + 15s), &ahead);
+  auto const older2 = f.run(t + 45s, back(t + 45s), &older);
+  EXPECT_EQ("10:11", f.time(older2, kT1, 2U, kArr));
+
+  // The report from before the wait, read again, does not end it.
+  auto const c2 = f.run(t, at_s4(t), &c1);
+  auto const c3 = f.run(t + 20s, back(t + 20s), &c2);
+  auto const c4 = f.run(t + 40s, at_s4(t), &c3);
+  EXPECT_EQ("10:11", f.time(c4, kT1, 2U, kArr));
+  auto const c5 = f.run(t + 55s, back(t + 55s), &c4);
+  EXPECT_EQ("10:25", f.time(c5, kT1, 2U, kArr));
+
+  // A time far in the future is wrong and does not hold up later reports.
+  auto const w3 = f.run(t + 20s, back(t + 18min), &c2);
+  auto const w4 = f.run(t + 40s, back(t + 40s), &w3);
+  EXPECT_EQ("10:11", f.time(w4, kT1, 2U, kArr));
+  auto const w5 = f.run(t + 75s, back(t + 75s), &w4);
+  EXPECT_EQ("10:25", f.time(w5, kT1, 2U, kArr));
+  auto const x2 = f.run(t, at_s4(t + 18min), &c1);
+  auto const x3 = f.run(t + 20s, back(t + 20s), &x2);
+  auto const x4 = f.run(t + 55s, back(t + 55s), &x3);
+  EXPECT_EQ("10:25", f.time(x4, kT1, 2U, kArr));
+}
+
 // Without a timestamp, a report read again looks the same as a new one.
 TEST(passed_stops, report_without_timestamp_does_not_move_vehicle_back) {
   auto f = fixture{"test/passed_stops_no_timestamp"};

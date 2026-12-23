@@ -39,6 +39,9 @@ vehicle_prediction_event_type to_prediction_event(n::event_type const ev) {
 // back. Shorter than that, it is GPS noise around a stop or a single update
 // that puts the vehicle elsewhere on the trip.
 constexpr auto const kMoveBackAfter = std::int64_t{30};
+// How far a feed's clock may run ahead. A report from later than that has a
+// wrong time.
+constexpr auto const kMaxClockAhead = std::int64_t{60};
 
 // Whether two vehicles are known to differ: the first field both have, by how
 // well it identifies the vehicle (as in nigiri's split of blocks by vehicle).
@@ -61,6 +64,15 @@ std::int64_t reported_at(passed_stop_update_context const& ctx,
                          trip_update_position const& position) {
   return std::min(position.reported_at_seconds_.value_or(ctx.now_seconds_),
                   ctx.now_seconds_);
+}
+
+// The time as sent, to put reports in order, if it can be right.
+std::optional<std::int64_t> sent_at(passed_stop_update_context const& ctx,
+                                    trip_update_position const& position) {
+  auto const sent = position.reported_at_seconds_;
+  return sent.has_value() && *sent <= ctx.now_seconds_ + kMaxClockAhead
+             ? sent
+             : std::nullopt;
 }
 
 struct resolved_position {
@@ -162,50 +174,54 @@ std::optional<resolved_position> resolve_position(
   auto const listed =
       static_cast<n::stop_idx_t>(run.stop_range_.from_ + listed_idx);
   auto const key = trip_key{run.t_, run.stop_range_.from_};
-  auto const reported = reported_at(ctx, position);
-  auto const confirmed_at = [&]() -> std::optional<std::int64_t> {
-    if (!previous_first.has_value()) {
-      return std::nullopt;
-    }
-    auto const it = ctx.previous_->confirmed_at_.find(key);
-    return it == end(ctx.previous_->confirmed_at_) ? std::nullopt
-                                                   : std::optional{it->second};
-  }();
+  auto const sent = sent_at(ctx, position);
+  auto const previous_time = [&](std::map<trip_key, std::int64_t> const& times)
+      -> std::optional<std::int64_t> {
+    auto const it = times.find(key);
+    return it == end(times) ? std::nullopt : std::optional{it->second};
+  };
+  auto result = resolved_position{.run_ = run,
+                                  .sequences_ = std::move(sequences),
+                                  .first_covered_ = listed,
+                                  .previous_first_ = previous_first,
+                                  .confirmed_at_ =
+                                      sent.value_or(ctx.now_seconds_)};
+  if (!previous_first.has_value()) {
+    return result;
+  }
+  auto const confirmed_at = previous_time(ctx.previous_->confirmed_at_)
+                                .value_or(result.confirmed_at_);
+  auto const behind_since = previous_time(ctx.previous_->behind_since_);
+
   if (listed_idx >= previous_idx) {
-    return resolved_position{
-        .run_ = run,
-        .sequences_ = std::move(sequences),
-        .first_covered_ = listed,
-        .previous_first_ = previous_first,
-        .confirmed_at_ = std::max(confirmed_at.value_or(reported), reported)};
+    // Without a time, a report that repeats the position may be an old one.
+    result.confirmed_at_ = sent.has_value() || listed_idx > previous_idx
+                               ? std::max(confirmed_at, result.confirmed_at_)
+                               : confirmed_at;
+    // Only a report from after the vehicle was listed further back ends that.
+    if (behind_since.has_value() && sent.value_or(0) <= *behind_since) {
+      result.behind_since_ = behind_since;
+    }
+    return result;
   }
 
   // The vehicle is listed further back: it was reported too far ahead if the
-  // feed keeps saying so, otherwise keep it where it was.
-  auto result = resolved_position{
-      .run_ = run,
-      .sequences_ = std::move(sequences),
-      .first_covered_ = *previous_first,
-      .previous_first_ = previous_first,
-      .confirmed_at_ = confirmed_at.value_or(reported)};
-  auto const since = ctx.previous_->behind_since_.find(key);
-  if (since != end(ctx.previous_->behind_since_)) {
-    result.behind_since_ = since->second;
-  }
-  // The time as sent: one report read again in later cycles does not confirm
-  // itself, not even if it is from the future. Without a time, it cannot be
-  // told from a new one, so it says nothing about how long. Neither does one
-  // from before the vehicle was reported at its position.
-  if (!position.reported_at_seconds_.has_value() ||
-      *position.reported_at_seconds_ <= result.confirmed_at_) {
+  // feed keeps saying so, otherwise keep it where it was. The time as sent
+  // counts: one report read again in later cycles does not confirm itself.
+  // Without a time, it cannot be told from a new one, so it says nothing about
+  // how long. Neither does one from before the vehicle was reported at its
+  // position.
+  result.first_covered_ = *previous_first;
+  result.confirmed_at_ = confirmed_at;
+  result.behind_since_ = behind_since;
+  if (!sent.has_value() || *sent <= confirmed_at) {
     return result;
   }
-  auto const sent_at = *position.reported_at_seconds_;
-  result.behind_since_ = result.behind_since_.value_or(sent_at);
-  if (sent_at - *result.behind_since_ >= kMoveBackAfter) {
+  result.behind_since_ = behind_since.value_or(*sent);
+  if (*sent - *result.behind_since_ >= kMoveBackAfter) {
     result.first_covered_ = listed;
     result.behind_since_ = std::nullopt;
-    result.confirmed_at_ = reported;
+    result.confirmed_at_ = *sent;
   }
   return result;
 }
