@@ -100,6 +100,9 @@ struct passed_stop_store {
   // Since when (report time as sent, which can be in the future) the feed has
   // had a trip's vehicle further back than its position here.
   std::map<trip_key, std::int64_t> behind_since_{};
+  // Report time (at most the cycle's) of the newest report that had the vehicle
+  // at its position or further on. Older ones cannot move it back.
+  std::map<trip_key, std::int64_t> confirmed_at_{};
 };
 
 struct passed_stop_update_context {

@@ -1090,6 +1090,41 @@ TEST(passed_stops, older_report_does_not_confirm_a_repeated_one) {
   EXPECT_EQ("10:25", f.time(c6, kT1, 2U, kArr));
 }
 
+// Reports sent before the one that had the vehicle further on say nothing new,
+// however far apart they are.
+TEST(passed_stops, stale_reports_do_not_move_vehicle_back) {
+  auto f = fixture{"test/passed_stops_stale_reports"};
+  auto const back = [](date::sys_seconds const sent) {
+    return by_vehicle("bus",
+                      {{"s2", kDay + 10h + 20min},
+                       {"s3", kDay + 10h + 25min},
+                       {"s4", kDay + 10h + 30min}},
+                      sent);
+  };
+  auto const c1 = f.run(kDay + 10h + 11min,
+                        by_vehicle("bus",
+                                   {{"s3", kDay + 10h + 11min},
+                                    {"s4", kDay + 10h + 16min}},
+                                   kDay + 10h + 11min),
+                        nullptr);
+  auto const c2 = f.run(
+      kDay + 10h + 12min,
+      by_vehicle("bus", {{"s4", kDay + 10h + 16min}}, kDay + 10h + 12min), &c1);
+  auto const c3 =
+      f.run(kDay + 10h + 12min + 10s, back(kDay + 10h + 11min + 10s), &c2);
+  auto const c4 =
+      f.run(kDay + 10h + 12min + 20s, back(kDay + 10h + 11min + 45s), &c3);
+  EXPECT_EQ("10:11", f.time(c4, kT1, 2U, kArr));
+
+  // The wait starts with the first newer report.
+  auto const c5 =
+      f.run(kDay + 10h + 12min + 30s, back(kDay + 10h + 12min + 25s), &c4);
+  EXPECT_EQ("10:11", f.time(c5, kT1, 2U, kArr));
+  auto const c6 =
+      f.run(kDay + 10h + 13min, back(kDay + 10h + 12min + 55s), &c5);
+  EXPECT_EQ("10:25", f.time(c6, kT1, 2U, kArr));
+}
+
 // Without a timestamp, a report read again looks the same as a new one.
 TEST(passed_stops, report_without_timestamp_does_not_move_vehicle_back) {
   auto f = fixture{"test/passed_stops_no_timestamp"};
@@ -1250,6 +1285,32 @@ TEST(passed_stops, stand_in_after_update_without_vehicle) {
             &c2);
   EXPECT_EQ("10:14", f.time(c3, kT1, 2U, kArr));
   EXPECT_EQ("10:19", f.time(c3, kT1, 3U, kArr));
+}
+
+// A vehicle held at a stop was reported past it once: the stop is not passed as
+// long as the feed keeps listing it, however soon it is to leave.
+TEST(passed_stops, vehicle_held_at_a_stop_returns_to_it) {
+  auto f = fixture{"test/passed_stops_held_at_stop"};
+  auto const at_s2 = [](date::sys_seconds const now) {
+    return by_vehicle("bus",
+                      {{"s2", now + 20s},
+                       {"s3", kDay + 10h + 15min},
+                       {"s4", kDay + 10h + 20min}},
+                      now);
+  };
+  auto const c1 = f.run(kDay + 10h + 6min, at_s2(kDay + 10h + 6min), nullptr);
+  auto const c2 =
+      f.run(kDay + 10h + 6min + 20s,
+            by_vehicle("bus",
+                       {{"s3", kDay + 10h + 12min}, {"s4", kDay + 10h + 17min}},
+                       kDay + 10h + 6min + 20s),
+            &c1);
+  auto const c3 =
+      f.run(kDay + 10h + 6min + 40s, at_s2(kDay + 10h + 6min + 40s), &c2);
+  EXPECT_EQ("10:06", f.time(c3, kT1, 1U, kArr));
+  auto const c4 = f.run(kDay + 10h + 9min, at_s2(kDay + 10h + 9min), &c3);
+  EXPECT_EQ("10:09", f.time(c4, kT1, 1U, kArr));
+  EXPECT_TRUE(c4.store_.events_.empty());
 }
 
 // GPS noise around a stop: the feed lists the stop just passed once more.

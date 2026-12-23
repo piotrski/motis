@@ -35,11 +35,9 @@ vehicle_prediction_event_type to_prediction_event(n::event_type const ev) {
                                    : vehicle_prediction_event_type::kDeparture;
 }
 
-// A vehicle this far ahead of a stop has not passed it, whatever the feed said
-// before. Closer than that, a stop that comes back is GPS noise around it.
-constexpr auto const kNotPassedLead = std::int64_t{120};
 // How long the feed has to report the same vehicle further back before it moves
-// back. Single updates that put it elsewhere on the trip are noise as well.
+// back. Shorter than that, it is GPS noise around a stop or a single update
+// that puts the vehicle elsewhere on the trip.
 constexpr auto const kMoveBackAfter = std::int64_t{30};
 
 // Whether two vehicles are known to differ: the first field both have, by how
@@ -72,6 +70,8 @@ struct resolved_position {
   // Position of the same vehicle in the previous cycle.
   std::optional<n::stop_idx_t> previous_first_{};
   std::optional<std::int64_t> behind_since_{};
+  // Newest report that had the vehicle at its position or further on.
+  std::int64_t confirmed_at_{};
 };
 
 std::optional<resolved_position> resolve_position(
@@ -161,35 +161,43 @@ std::optional<resolved_position> resolve_position(
   }
   auto const listed =
       static_cast<n::stop_idx_t>(run.stop_range_.from_ + listed_idx);
+  auto const key = trip_key{run.t_, run.stop_range_.from_};
+  auto const reported = reported_at(ctx, position);
+  auto const confirmed_at = [&]() -> std::optional<std::int64_t> {
+    if (!previous_first.has_value()) {
+      return std::nullopt;
+    }
+    auto const it = ctx.previous_->confirmed_at_.find(key);
+    return it == end(ctx.previous_->confirmed_at_) ? std::nullopt
+                                                   : std::optional{it->second};
+  }();
   if (listed_idx >= previous_idx) {
-    return resolved_position{.run_ = run,
-                             .sequences_ = std::move(sequences),
-                             .first_covered_ = listed,
-                             .previous_first_ = previous_first};
+    return resolved_position{
+        .run_ = run,
+        .sequences_ = std::move(sequences),
+        .first_covered_ = listed,
+        .previous_first_ = previous_first,
+        .confirmed_at_ = std::max(confirmed_at.value_or(reported), reported)};
   }
 
-  // The vehicle is listed further back: it was reported too far ahead if it is
-  // still to reach the last stop it was said to have passed and the feed keeps
-  // saying so, otherwise keep it where it was.
-  auto result = resolved_position{.run_ = run,
-                                  .sequences_ = std::move(sequences),
-                                  .first_covered_ = *previous_first,
-                                  .previous_first_ = previous_first};
-  auto const last_passed = static_cast<n::stop_idx_t>(*previous_first - 1U);
-  auto const passes_at = to_seconds(
-      rtt.unix_event_time(run.rt_, last_passed, n::event_type::kDep));
-  if (passes_at - reported_at(ctx, position) <= kNotPassedLead) {
-    return result;
-  }
-  auto const since = ctx.previous_->behind_since_.find(
-      trip_key{run.t_, run.stop_range_.from_});
+  // The vehicle is listed further back: it was reported too far ahead if the
+  // feed keeps saying so, otherwise keep it where it was.
+  auto result = resolved_position{
+      .run_ = run,
+      .sequences_ = std::move(sequences),
+      .first_covered_ = *previous_first,
+      .previous_first_ = previous_first,
+      .confirmed_at_ = confirmed_at.value_or(reported)};
+  auto const since = ctx.previous_->behind_since_.find(key);
   if (since != end(ctx.previous_->behind_since_)) {
     result.behind_since_ = since->second;
   }
   // The time as sent: one report read again in later cycles does not confirm
   // itself, not even if it is from the future. Without a time, it cannot be
-  // told from a new one, so it says nothing about how long.
-  if (!position.reported_at_seconds_.has_value()) {
+  // told from a new one, so it says nothing about how long. Neither does one
+  // from before the vehicle was reported at its position.
+  if (!position.reported_at_seconds_.has_value() ||
+      *position.reported_at_seconds_ <= result.confirmed_at_) {
     return result;
   }
   auto const sent_at = *position.reported_at_seconds_;
@@ -197,6 +205,7 @@ std::optional<resolved_position> resolve_position(
   if (sent_at - *result.behind_since_ >= kMoveBackAfter) {
     result.first_covered_ = listed;
     result.behind_since_ = std::nullopt;
+    result.confirmed_at_ = reported;
   }
   return result;
 }
@@ -437,6 +446,7 @@ passed_stop_store update_passed_stops(
     auto const& r = report.resolved_;
     auto const& run = r.run_;
     store.first_covered_.emplace(key, r.first_covered_);
+    store.confirmed_at_.emplace(key, r.confirmed_at_);
     if (r.behind_since_.has_value()) {
       store.behind_since_.emplace(key, *r.behind_since_);
     }
