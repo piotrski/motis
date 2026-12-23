@@ -143,59 +143,62 @@ std::optional<resolved_position> resolve_position(
     return std::nullopt;
   }
 
-  // A stop_id can be visited twice (loops): search from where the vehicle was
-  // last cycle.
-  auto const search_from =
-      !first_listed->sequence_.has_value() && previous_first.has_value()
-          ? static_cast<n::stop_idx_t>(*previous_first - run.stop_range_.from_)
-          : n::stop_idx_t{0U};
-  for (auto i = search_from; i < n_stops; ++i) {
-    if (matches(*first_listed, i)) {
-      return resolved_position{.run_ = run,
-                               .sequences_ = std::move(sequences),
-                               .first_covered_ = static_cast<n::stop_idx_t>(
-                                   run.stop_range_.from_ + i),
-                               .previous_first_ = previous_first};
+  // A stop_id without sequence can be visited twice (loops): take the next
+  // visit from where the vehicle was last cycle, an earlier one only if there
+  // is none.
+  auto const is_listed = [&](n::stop_idx_t const i) {
+    return matches(*first_listed, i);
+  };
+  auto const previous_idx = static_cast<n::stop_idx_t>(
+      previous_first.value_or(run.stop_range_.from_) - run.stop_range_.from_);
+  auto listed_idx = *std::ranges::find_if(all_stops, is_listed);
+  if (!first_listed->sequence_.has_value()) {
+    auto const ahead = std::views::iota(previous_idx, n_stops);
+    if (auto const it = std::ranges::find_if(ahead, is_listed);
+        it != ahead.end()) {
+      listed_idx = *it;
     }
   }
-  for (auto i = n::stop_idx_t{0U}; i < search_from; ++i) {
-    if (!matches(*first_listed, i)) {
-      continue;
-    }
-    // Only an earlier visit matches: the vehicle was reported too far ahead if
-    // it is still to reach the last stop it was said to have passed and the
-    // feed keeps saying so, otherwise keep it where it was.
-    auto result = resolved_position{.run_ = run,
-                                    .sequences_ = std::move(sequences),
-                                    .first_covered_ = *previous_first,
-                                    .previous_first_ = previous_first};
-    auto const last_passed = static_cast<n::stop_idx_t>(*previous_first - 1U);
-    auto const passes_at = to_seconds(
-        rtt.unix_event_time(run.rt_, last_passed, n::event_type::kDep));
-    if (passes_at - reported_at(ctx, position) <= kNotPassedLead) {
-      return result;
-    }
-    auto const since = ctx.previous_->behind_since_.find(
-        trip_key{run.t_, run.stop_range_.from_});
-    if (since != end(ctx.previous_->behind_since_)) {
-      result.behind_since_ = since->second;
-    }
-    // The time as sent: one report read again in later cycles does not confirm
-    // itself, not even if it is from the future. Without a time, it cannot be
-    // told from a new one, so it says nothing about how long.
-    if (!position.reported_at_seconds_.has_value()) {
-      return result;
-    }
-    auto const sent_at = *position.reported_at_seconds_;
-    result.behind_since_ = result.behind_since_.value_or(sent_at);
-    if (sent_at - *result.behind_since_ >= kMoveBackAfter) {
-      result.first_covered_ =
-          static_cast<n::stop_idx_t>(run.stop_range_.from_ + i);
-      result.behind_since_ = std::nullopt;
-    }
+  auto const listed =
+      static_cast<n::stop_idx_t>(run.stop_range_.from_ + listed_idx);
+  if (listed_idx >= previous_idx) {
+    return resolved_position{.run_ = run,
+                             .sequences_ = std::move(sequences),
+                             .first_covered_ = listed,
+                             .previous_first_ = previous_first};
+  }
+
+  // The vehicle is listed further back: it was reported too far ahead if it is
+  // still to reach the last stop it was said to have passed and the feed keeps
+  // saying so, otherwise keep it where it was.
+  auto result = resolved_position{.run_ = run,
+                                  .sequences_ = std::move(sequences),
+                                  .first_covered_ = *previous_first,
+                                  .previous_first_ = previous_first};
+  auto const last_passed = static_cast<n::stop_idx_t>(*previous_first - 1U);
+  auto const passes_at = to_seconds(
+      rtt.unix_event_time(run.rt_, last_passed, n::event_type::kDep));
+  if (passes_at - reported_at(ctx, position) <= kNotPassedLead) {
     return result;
   }
-  return std::nullopt;
+  auto const since = ctx.previous_->behind_since_.find(
+      trip_key{run.t_, run.stop_range_.from_});
+  if (since != end(ctx.previous_->behind_since_)) {
+    result.behind_since_ = since->second;
+  }
+  // The time as sent: one report read again in later cycles does not confirm
+  // itself, not even if it is from the future. Without a time, it cannot be
+  // told from a new one, so it says nothing about how long.
+  if (!position.reported_at_seconds_.has_value()) {
+    return result;
+  }
+  auto const sent_at = *position.reported_at_seconds_;
+  result.behind_since_ = result.behind_since_.value_or(sent_at);
+  if (sent_at - *result.behind_since_ >= kMoveBackAfter) {
+    result.first_covered_ = listed;
+    result.behind_since_ = std::nullopt;
+  }
+  return result;
 }
 
 bool gps_overlay_selected(passed_stop_update_context const& ctx,

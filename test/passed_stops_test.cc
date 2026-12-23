@@ -1126,6 +1126,34 @@ TEST(passed_stops, report_without_timestamp_does_not_move_vehicle_back) {
   EXPECT_EQ("10:25", f.time(c7, kT1, 2U, kArr));
 }
 
+// Feeds with a stop_sequence have the same noise: an earlier stop, by sequence
+// or by a stop_id nigiri prefers to the sequence, has to be confirmed, too.
+TEST(passed_stops, sequence_does_not_move_vehicle_back_at_once) {
+  auto f = fixture{"test/passed_stops_sequence_back"};
+  for (auto const sequence : {2U, 4U}) {
+    auto const back = [&](date::sys_seconds const now) {
+      return feed("T1", "10:00:00",
+                  {{.seq_ = sequence, .stop_id_ = "s2", .delay_ = 900}}, now);
+    };
+    auto const c1 = f.run(kDay + 10h + 11min,
+                          feed("T1", "10:00:00",
+                               {{.seq_ = 3U, .stop_id_ = "s3", .delay_ = 60}},
+                               kDay + 10h + 11min),
+                          nullptr);
+    auto const c2 = f.run(kDay + 10h + 12min,
+                          feed("T1", "10:00:00",
+                               {{.seq_ = 4U, .stop_id_ = "s4", .delay_ = 60}},
+                               kDay + 10h + 12min),
+                          &c1);
+    auto const c3 =
+        f.run(kDay + 10h + 12min + 20s, back(kDay + 10h + 12min + 20s), &c2);
+    EXPECT_EQ("10:11", f.time(c3, kT1, 2U, kArr)) << sequence;
+
+    auto const c4 = f.run(kDay + 10h + 13min, back(kDay + 10h + 13min), &c3);
+    EXPECT_EQ("10:25", f.time(c4, kT1, 2U, kArr)) << sequence;
+  }
+}
+
 // The position is the first stop nigiri applies: also one it only finds by its
 // stop_id, and not an update for a stop that is not on the trip.
 TEST(passed_stops, position_is_the_first_stop_nigiri_applies) {
