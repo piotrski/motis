@@ -160,9 +160,7 @@ std::optional<resolved_position> resolve_position(
     auto const since = ctx.previous_->behind_since_.find(
         trip_key{run.t_, run.stop_range_.from_});
     result.behind_since_ =
-        since == end(ctx.previous_->behind_since_)
-            ? sent_at
-            : std::min(since->second, sent_at);
+        since == end(ctx.previous_->behind_since_) ? sent_at : since->second;
     if (sent_at - *result.behind_since_ >= kMoveBackAfter) {
       result.first_covered_ =
           static_cast<n::stop_idx_t>(run.stop_range_.from_ + i);

@@ -1060,6 +1060,36 @@ TEST(passed_stops, repeated_report_does_not_move_vehicle_back) {
   EXPECT_EQ("10:11", f.time(c5, kT1, 2U, kArr));
 }
 
+// Nor does it with the help of an older report that arrives late.
+TEST(passed_stops, older_report_does_not_confirm_a_repeated_one) {
+  auto f = fixture{"test/passed_stops_older_report"};
+  auto const back = [](date::sys_seconds const now) {
+    return by_vehicle("bus",
+                      {{"s2", kDay + 10h + 20min},
+                       {"s3", kDay + 10h + 25min},
+                       {"s4", kDay + 10h + 30min}},
+                      now);
+  };
+  auto const c1 = f.run(kDay + 10h + 11min,
+                        by_vehicle("bus",
+                                   {{"s3", kDay + 10h + 11min},
+                                    {"s4", kDay + 10h + 16min}},
+                                   kDay + 10h + 11min),
+                        nullptr);
+  auto const c2 = f.run(
+      kDay + 10h + 12min,
+      by_vehicle("bus", {{"s4", kDay + 10h + 16min}}, kDay + 10h + 12min), &c1);
+  auto const c3 = f.run(kDay + 10h + 13min, back(kDay + 10h + 13min), &c2);
+  auto const c4 =
+      f.run(kDay + 10h + 13min + 20s, back(kDay + 10h + 12min), &c3);
+  auto const c5 =
+      f.run(kDay + 10h + 13min + 40s, back(kDay + 10h + 13min), &c4);
+  EXPECT_EQ("10:11", f.time(c5, kT1, 2U, kArr));
+
+  auto const c6 = f.run(kDay + 10h + 14min, back(kDay + 10h + 14min), &c5);
+  EXPECT_EQ("10:25", f.time(c6, kT1, 2U, kArr));
+}
+
 // Two updates for one trip in a cycle: the one before the last, which puts the
 // vehicle back, does not count.
 TEST(passed_stops, superseded_report_does_not_move_vehicle_back) {
