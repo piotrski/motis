@@ -36,6 +36,9 @@ vehicle_prediction_event_type to_prediction_event(n::event_type const ev) {
 // A vehicle this far ahead of a stop has not passed it, whatever the feed said
 // before. Closer than that, a stop that comes back is GPS noise around it.
 constexpr auto const kNotPassedLead = std::int64_t{120};
+// How long the feed has to report the same vehicle further back before it moves
+// back. Single updates that put it elsewhere on the trip are noise as well.
+constexpr auto const kMoveBackAfter = std::int64_t{30};
 
 // Whether two vehicles are known to differ: the first field both have, by how
 // well it identifies the vehicle (as in nigiri's split of blocks by vehicle).
@@ -50,10 +53,23 @@ bool is_other_vehicle(transit_realtime::VehicleDescriptor const& a,
   return !a.label().empty() && !b.label().empty() && a.label() != b.label();
 }
 
+bool is_identified(transit_realtime::VehicleDescriptor const& v) {
+  return !v.license_plate().empty() || !v.id().empty() || !v.label().empty();
+}
+
+std::int64_t reported_at(passed_stop_update_context const& ctx,
+                         trip_update_position const& position) {
+  return std::min(position.reported_at_seconds_.value_or(ctx.now_seconds_),
+                  ctx.now_seconds_);
+}
+
 struct resolved_position {
   n::rt::run run_;
   std::vector<unsigned> sequences_;
   n::stop_idx_t first_covered_;
+  // Position of the same vehicle in the previous cycle.
+  std::optional<n::stop_idx_t> previous_first_{};
+  std::optional<std::int64_t> behind_since_{};
 };
 
 std::optional<resolved_position> resolve_position(
@@ -114,7 +130,8 @@ std::optional<resolved_position> resolve_position(
       return resolved_position{.run_ = run,
                                .sequences_ = std::move(sequences),
                                .first_covered_ = static_cast<n::stop_idx_t>(
-                                   run.stop_range_.from_ + i)};
+                                   run.stop_range_.from_ + i),
+                               .previous_first_ = previous_first};
     }
   }
   for (auto i = n::stop_idx_t{0U}; i < search_from; ++i) {
@@ -122,21 +139,29 @@ std::optional<resolved_position> resolve_position(
       continue;
     }
     // Only an earlier visit matches: the vehicle was reported too far ahead if
-    // it is still to reach the last stop it was said to have passed, otherwise
-    // keep it where it was.
+    // it is still to reach the last stop it was said to have passed and the
+    // feed keeps saying so, otherwise keep it where it was.
+    auto result = resolved_position{.run_ = run,
+                                    .sequences_ = std::move(sequences),
+                                    .first_covered_ = *previous_first,
+                                    .previous_first_ = previous_first};
     auto const last_passed = static_cast<n::stop_idx_t>(*previous_first - 1U);
     auto const passes_at = to_seconds(
         rtt.unix_event_time(run.rt_, last_passed, n::event_type::kDep));
-    auto const reported_at =
-        std::min(position.reported_at_seconds_.value_or(ctx.now_seconds_),
-                 ctx.now_seconds_);
-    return resolved_position{
-        .run_ = run,
-        .sequences_ = std::move(sequences),
-        .first_covered_ =
-            passes_at - reported_at > kNotPassedLead
-                ? static_cast<n::stop_idx_t>(run.stop_range_.from_ + i)
-                : *previous_first};
+    auto const now = reported_at(ctx, position);
+    if (passes_at - now <= kNotPassedLead) {
+      return result;
+    }
+    auto const since = ctx.previous_->behind_since_.find(
+        trip_key{run.t_, run.stop_range_.from_});
+    result.behind_since_ =
+        since == end(ctx.previous_->behind_since_) ? now : since->second;
+    if (now - *result.behind_since_ >= kMoveBackAfter) {
+      result.first_covered_ =
+          static_cast<n::stop_idx_t>(run.stop_range_.from_ + i);
+      result.behind_since_ = std::nullopt;
+    }
+    return result;
   }
   return std::nullopt;
 }
@@ -368,20 +393,20 @@ passed_stop_store update_passed_stops(
     auto const& run = r->run_;
     auto const key = trip_key{run.t_, run.stop_range_.from_};
     store.first_covered_.insert_or_assign(key, r->first_covered_);
-    store.vehicles_.insert_or_assign(key, position.vehicle_);
+    if (r->behind_since_.has_value()) {
+      store.behind_since_.insert_or_assign(key, *r->behind_since_);
+    }
+    // An update without a vehicle is taken to be from the last known one.
+    auto const* vehicle = &position.vehicle_;
+    if (!is_identified(*vehicle) && ctx.previous_ != nullptr) {
+      auto const it = ctx.previous_->vehicles_.find(key);
+      if (it != end(ctx.previous_->vehicles_)) {
+        vehicle = &it->second;
+      }
+    }
+    store.vehicles_.insert_or_assign(key, *vehicle);
 
-    auto const previous_first =
-        ctx.previous_ == nullptr
-            ? std::nullopt
-            : [&]() -> std::optional<n::stop_idx_t> {
-          auto const it = ctx.previous_->first_covered_.find(key);
-          return it == end(ctx.previous_->first_covered_)
-                     ? std::nullopt
-                     : std::optional{it->second};
-        }();
-    auto const omitted_at = std::min(
-        position.reported_at_seconds_.value_or(ctx.now_seconds_),
-        ctx.now_seconds_);
+    auto const omitted_at = reported_at(ctx, position);
     auto const trip_id = ctx.tags_.id(
         ctx.tt_, n::rt::frun{ctx.tt_, &rtt, run}[0], n::event_type::kDep);
     for (auto idx = run.stop_range_.from_; idx < r->first_covered_; ++idx) {
@@ -398,8 +423,9 @@ passed_stop_store update_passed_stops(
           continue;
         }
         // Only stops the feed still described last cycle get frozen: their
-        // last published time is a real prediction, not the schedule.
-        if (!previous_first.has_value() || idx < *previous_first ||
+        // last published time is a real prediction, not the schedule. Another
+        // vehicle's prediction is not a passage of this one.
+        if (!r->previous_first_.has_value() || idx < *r->previous_first_ ||
             ctx.previous_rtt_ == nullptr) {
           continue;
         }
