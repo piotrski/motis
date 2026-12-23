@@ -58,7 +58,7 @@ This fork keeps `master` close to `upstream/master` and carries deployable runti
 ### GTFS-RT block trips by different vehicles
 
 - Status: still required while ZTP Kraków sends a stand-in vehicle to start a late vehicle's next trip. Not upstream.
-- Source: `piotrski/nigiri@fix/gtfsrt-block-vehicle-runs` (on top of `fix/gtfsrt-duplicated-trips`), which `.pkg` pins, and `fix/block-vehicle-runs` here (on top of the duplicate trip split)
+- Source: `piotrski/nigiri@fix/gtfsrt-block-vehicle-runs` (on top of `fix/gtfsrt-duplicated-trips`), and `fix/block-vehicle-runs` here (on top of the duplicate trip split)
 - Purpose: on 2026-12-22 line 139 (BH429) showed 16:38 at every stop, the arrival of the block's previous trip, which BR557 was running late. A block is one transport with one RT transport whose times may not go backwards, so the late vehicle's arrival raised the stand-in's times, and the stand-in's passed stops pulled the late vehicle's times down.
 - nigiri: before applying a message, `split_blocks_by_vehicle` compares the vehicles (plate, else id, else label) of consecutive reported trips of a block and calls `rt_timetable::split_transport` where they differ. Each vehicle's RT transport keeps all stops of the static transport, with those outside its segment closed. `resolve_rt(transport, stops)` finds a trip's RT transport; `resolve_rt(transport)` is the first vehicle's. `active_stops`/`is_active` say what an RT transport serves.
 - MOTIS: code that iterates an RT transport's stops must skip those that are not active (stop times, map, metrics, `/gtfsrt`), and code that starts from a trip must resolve with its stop range (passed stops, GPS overlay). GPS continuations end where another vehicle takes over. `/trip` returns the vehicle's part of the block.
@@ -66,6 +66,16 @@ This fork keeps `master` close to `upstream/master` and carries deployable runti
 - Tests to run:
   - `nigiri-test --gtest_filter='rt.block_*'`
   - `motis-test --gtest_filter='passed_stops.*:vehicle_prediction*.*:motis.trip*:motis.stop_times'`
+
+### GTFS-RT early vehicles
+
+- Status: still required while feeds list only the stops ahead of a vehicle (ZTP Kraków). Not upstream.
+- Source: `piotrski/nigiri@fix/gtfsrt-early-vehicle-bound` (on top of `fix/gtfsrt-block-vehicle-runs`), which `.pkg` pins
+- Purpose: a vehicle running early was shown at the scheduled time of the last stop it had passed, because stops the feed no longer lists stay on schedule and held all later ones. Only events with real-time information hold later ones now. Events without run to schedule, but not after the next event with information. Stops listed as `NO_DATA` are still ahead: they keep their schedule and hold later ones, too. `rt_timetable::rt_transport_reported_` keeps each event as the feed reported it next to the time shown, so on a reused `rt_timetable` a held event goes back once the event that held it changes. A held event passes on its own delay, not the held one, so the order of a block's updates does not matter.
+- Differs from upstream: `rt.gtfs_rt_relative` expected the old behaviour (an update 90 minutes early was cut to the schedule of the stop before it) and changed with it.
+- Decision record: transit `docs/adr/0116-early-vehicles-and-trip-progress.md`
+- Tests to run:
+  - `nigiri-test --gtest_filter='rt.*:duplicated_fixture.*'`
 
 ### GTFS-RT service day inference
 
