@@ -93,8 +93,8 @@ struct passed_stop_store {
   // The vehicle each position belongs to. Another vehicle on the trip has a
   // position of its own.
   std::map<trip_key, transit_realtime::VehicleDescriptor> vehicles_{};
-  // Since when (report time) the feed has had a trip's vehicle further back
-  // than its position here.
+  // Since when (report time as sent, which can be in the future) the feed has
+  // had a trip's vehicle further back than its position here.
   std::map<trip_key, std::int64_t> behind_since_{};
 };
 

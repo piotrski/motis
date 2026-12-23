@@ -1036,6 +1036,63 @@ TEST(passed_stops, single_update_does_not_move_vehicle_back) {
   EXPECT_TRUE(c4.store_.behind_since_.empty());
 }
 
+// A report from the future, read again in later cycles, does not confirm
+// itself.
+TEST(passed_stops, repeated_report_does_not_move_vehicle_back) {
+  auto f = fixture{"test/passed_stops_repeated_report"};
+  auto const c1 = f.run(kDay + 10h + 11min,
+                        by_vehicle("bus",
+                                   {{"s3", kDay + 10h + 11min},
+                                    {"s4", kDay + 10h + 16min}},
+                                   kDay + 10h + 11min),
+                        nullptr);
+  auto const c2 = f.run(
+      kDay + 10h + 12min,
+      by_vehicle("bus", {{"s4", kDay + 10h + 16min}}, kDay + 10h + 12min), &c1);
+  auto const noisy = by_vehicle("bus",
+                                {{"s2", kDay + 10h + 20min},
+                                 {"s3", kDay + 10h + 25min},
+                                 {"s4", kDay + 10h + 30min}},
+                                kDay + 10h + 14min);
+  auto const c3 = f.run(kDay + 10h + 12min + 20s, noisy, &c2);
+  auto const c4 = f.run(kDay + 10h + 13min, noisy, &c3);
+  auto const c5 = f.run(kDay + 10h + 13min + 40s, noisy, &c4);
+  EXPECT_EQ("10:11", f.time(c5, kT1, 2U, kArr));
+}
+
+// Two updates for one trip in a cycle: the one before the last, which puts the
+// vehicle back, does not count.
+TEST(passed_stops, superseded_report_does_not_move_vehicle_back) {
+  auto f = fixture{"test/passed_stops_superseded_report"};
+  auto const at_s4 = [](date::sys_seconds const now) {
+    return by_vehicle("", {{"s4", kDay + 10h + 16min}}, now);
+  };
+  auto const back = [](date::sys_seconds const now) {
+    return by_vehicle("",
+                      {{"s2", kDay + 10h + 20min},
+                       {"s3", kDay + 10h + 25min},
+                       {"s4", kDay + 10h + 30min}},
+                      now);
+  };
+  auto const c1 = f.run(kDay + 10h + 11min,
+                        by_vehicle("",
+                                   {{"s3", kDay + 10h + 11min},
+                                    {"s4", kDay + 10h + 16min}},
+                                   kDay + 10h + 11min),
+                        nullptr);
+  auto const c2 = f.run(kDay + 10h + 12min, at_s4(kDay + 10h + 12min), &c1);
+
+  auto both = back(kDay + 10h + 12min + 20s);
+  auto last = at_s4(kDay + 10h + 12min + 20s);
+  last.mutable_entity(0)->set_id("last");
+  *both.add_entity() = last.entity(0);
+  auto const c3 = f.run(kDay + 10h + 12min + 20s, both, &c2);
+  EXPECT_TRUE(c3.store_.behind_since_.empty());
+
+  auto const c4 = f.run(kDay + 10h + 13min, back(kDay + 10h + 13min), &c3);
+  EXPECT_EQ("10:11", f.time(c4, kT1, 2U, kArr));
+}
+
 // An update without a vehicle does not hide that the next one is another.
 TEST(passed_stops, stand_in_after_update_without_vehicle) {
   auto f = fixture{"test/passed_stops_vehicle_gap"};
