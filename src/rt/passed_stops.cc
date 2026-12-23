@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <map>
 #include <ranges>
+#include <utility>
 
 #include "nigiri/loader/gtfs/stop_seq_number_encoding.h"
 #include "nigiri/logging.h"
@@ -33,10 +35,55 @@ vehicle_prediction_event_type to_prediction_event(n::event_type const ev) {
                                    : vehicle_prediction_event_type::kDeparture;
 }
 
+// How long the feed has to report the same vehicle further back before it moves
+// back. Shorter than that, it is GPS noise around a stop or a single update
+// that puts the vehicle elsewhere on the trip.
+constexpr auto const kMoveBackAfter = std::int64_t{30};
+// How far a feed's clock may run ahead. A report from later than that has a
+// wrong time.
+constexpr auto const kMaxClockAhead = std::int64_t{60};
+
+// Whether two vehicles are known to differ: the first field both have, by how
+// well it identifies the vehicle (as in nigiri's split of blocks by vehicle).
+bool is_other_vehicle(transit_realtime::VehicleDescriptor const& a,
+                      transit_realtime::VehicleDescriptor const& b) {
+  if (!a.license_plate().empty() && !b.license_plate().empty()) {
+    return a.license_plate() != b.license_plate();
+  }
+  if (!a.id().empty() && !b.id().empty()) {
+    return a.id() != b.id();
+  }
+  return !a.label().empty() && !b.label().empty() && a.label() != b.label();
+}
+
+bool is_identified(transit_realtime::VehicleDescriptor const& v) {
+  return !v.license_plate().empty() || !v.id().empty() || !v.label().empty();
+}
+
+std::int64_t reported_at(passed_stop_update_context const& ctx,
+                         trip_update_position const& position) {
+  return std::min(position.reported_at_seconds_.value_or(ctx.now_seconds_),
+                  ctx.now_seconds_);
+}
+
+// The time as sent, to put reports in order, if it can be right.
+std::optional<std::int64_t> sent_at(passed_stop_update_context const& ctx,
+                                    trip_update_position const& position) {
+  auto const sent = position.reported_at_seconds_;
+  return sent.has_value() && *sent <= ctx.now_seconds_ + kMaxClockAhead
+             ? sent
+             : std::nullopt;
+}
+
 struct resolved_position {
   n::rt::run run_;
   std::vector<unsigned> sequences_;
   n::stop_idx_t first_covered_;
+  // Position of the same vehicle in the previous cycle.
+  std::optional<n::stop_idx_t> previous_first_{};
+  std::optional<std::int64_t> behind_since_{};
+  // Newest report that had the vehicle at its position or further on.
+  std::int64_t confirmed_at_{};
 };
 
 std::optional<resolved_position> resolve_position(
@@ -58,51 +105,125 @@ std::optional<resolved_position> resolve_position(
     sequences.push_back(static_cast<unsigned>(sequence));
   }
 
-  // Same matching as nigiri's update_run: stop_sequence where the feed has
-  // it, the scheduled stop_id otherwise (ZTP trams send stop_id only). A
-  // stop_id can be visited twice (loops): search from where the vehicle was
-  // last cycle, and never move back on an ambiguous stop_id match.
-  auto const previous_first = ctx.previous_ == nullptr
-                                  ? std::optional<n::stop_idx_t>{}
-                                  : [&]() -> std::optional<n::stop_idx_t> {
-    auto const it = ctx.previous_->first_covered_.find(
-        trip_key{run.t_, run.stop_range_.from_});
+  // Another vehicle on the trip starts from its own position.
+  auto const previous_first = [&]() -> std::optional<n::stop_idx_t> {
+    if (ctx.previous_ == nullptr) {
+      return std::nullopt;
+    }
+    auto const key = trip_key{run.t_, run.stop_range_.from_};
+    auto const vehicle = ctx.previous_->vehicles_.find(key);
+    if (vehicle != end(ctx.previous_->vehicles_) &&
+        is_other_vehicle(vehicle->second, position.vehicle_)) {
+      return std::nullopt;
+    }
+    auto const it = ctx.previous_->first_covered_.find(key);
     return it == end(ctx.previous_->first_covered_) ? std::nullopt
                                                     : std::optional{it->second};
   }();
   auto const location_seq =
       ctx.tt_.route_location_seq_[ctx.tt_.transport_route_[run.t_.t_idx_]];
-  auto const matches = [&](n::stop_idx_t const i) {
-    if (position.first_stop_sequence_.has_value()) {
-      return *position.first_stop_sequence_ == sequences[i];
-    }
+  auto const stop_id = [&](n::stop_idx_t const i) {
     auto const stop_idx = static_cast<n::stop_idx_t>(run.stop_range_.from_ + i);
     auto const location = n::stop{location_seq[stop_idx]}.location_idx();
-    return position.first_stop_id_.has_value() &&
-           *position.first_stop_id_ == ctx.tt_.locations_.ids_[location].view();
+    return ctx.tt_.locations_.ids_[location].view();
   };
-  auto const by_stop_id = !position.first_stop_sequence_.has_value();
-  auto const search_from =
-      by_stop_id && previous_first.has_value()
-          ? static_cast<n::stop_idx_t>(*previous_first - run.stop_range_.from_)
-          : n::stop_idx_t{0U};
-  for (auto i = search_from; i < sequences.size(); ++i) {
-    if (matches(i)) {
-      return resolved_position{.run_ = run,
-                               .sequences_ = std::move(sequences),
-                               .first_covered_ = static_cast<n::stop_idx_t>(
-                                   run.stop_range_.from_ + i)};
+
+  // Same matching as nigiri's update_run: by stop_sequence, or by the scheduled
+  // stop_id if the feed has no sequence (ZTP trams) or the trip visits the stop
+  // only once. nigiri skips updates for other stops.
+  auto const n_stops = static_cast<n::stop_idx_t>(sequences.size());
+  auto const all_stops = std::views::iota(n::stop_idx_t{0U}, n_stops);
+  auto const is_unique = [&](std::string_view const id) {
+    return std::ranges::count_if(all_stops, [&](n::stop_idx_t const i) {
+             return stop_id(i) == id;
+           }) == 1;
+  };
+  auto const matches = [&](trip_update_position::listed_stop const& listed,
+                           n::stop_idx_t const i) {
+    return (listed.sequence_.has_value() &&
+            *listed.sequence_ == sequences[i]) ||
+           (listed.id_.has_value() && *listed.id_ == stop_id(i) &&
+            (!listed.sequence_.has_value() || is_unique(*listed.id_)));
+  };
+  auto const first_listed =
+      std::ranges::find_if(position.stops_, [&](auto const& listed) {
+        return std::ranges::any_of(all_stops, [&](n::stop_idx_t const i) {
+          return matches(listed, i);
+        });
+      });
+  if (first_listed == end(position.stops_)) {
+    return std::nullopt;
+  }
+
+  // A stop_id without sequence can be visited twice (loops): take the next
+  // visit from where the vehicle was last cycle, an earlier one only if there
+  // is none.
+  auto const is_listed = [&](n::stop_idx_t const i) {
+    return matches(*first_listed, i);
+  };
+  auto const previous_idx = static_cast<n::stop_idx_t>(
+      previous_first.value_or(run.stop_range_.from_) - run.stop_range_.from_);
+  auto listed_idx = *std::ranges::find_if(all_stops, is_listed);
+  if (!first_listed->sequence_.has_value()) {
+    auto const ahead = std::views::iota(previous_idx, n_stops);
+    if (auto const it = std::ranges::find_if(ahead, is_listed);
+        it != ahead.end()) {
+      listed_idx = *it;
     }
   }
-  if (by_stop_id && previous_first.has_value() &&
-      std::ranges::any_of(std::views::iota(n::stop_idx_t{0U}, search_from),
-                          matches)) {
-    // Only an earlier visit matches: keep the vehicle where it was.
-    return resolved_position{.run_ = run,
-                             .sequences_ = std::move(sequences),
-                             .first_covered_ = *previous_first};
+  auto const listed =
+      static_cast<n::stop_idx_t>(run.stop_range_.from_ + listed_idx);
+  auto const key = trip_key{run.t_, run.stop_range_.from_};
+  auto const sent = sent_at(ctx, position);
+  auto const previous_time = [&](std::map<trip_key, std::int64_t> const& times)
+      -> std::optional<std::int64_t> {
+    auto const it = times.find(key);
+    return it == end(times) ? std::nullopt : std::optional{it->second};
+  };
+  auto result = resolved_position{.run_ = run,
+                                  .sequences_ = std::move(sequences),
+                                  .first_covered_ = listed,
+                                  .previous_first_ = previous_first,
+                                  .confirmed_at_ =
+                                      sent.value_or(ctx.now_seconds_)};
+  if (!previous_first.has_value()) {
+    return result;
   }
-  return std::nullopt;
+  auto const confirmed_at = previous_time(ctx.previous_->confirmed_at_)
+                                .value_or(result.confirmed_at_);
+  auto const behind_since = previous_time(ctx.previous_->behind_since_);
+
+  if (listed_idx >= previous_idx) {
+    // Without a time, a report that repeats the position may be an old one.
+    result.confirmed_at_ = sent.has_value() || listed_idx > previous_idx
+                               ? std::max(confirmed_at, result.confirmed_at_)
+                               : confirmed_at;
+    // Only a report from after the vehicle was listed further back ends that.
+    if (behind_since.has_value() && sent.value_or(0) <= *behind_since) {
+      result.behind_since_ = behind_since;
+    }
+    return result;
+  }
+
+  // The vehicle is listed further back: it was reported too far ahead if the
+  // feed keeps saying so, otherwise keep it where it was. The time as sent
+  // counts: one report read again in later cycles does not confirm itself.
+  // Without a time, it cannot be told from a new one, so it says nothing about
+  // how long. Neither does one from before the vehicle was reported at its
+  // position.
+  result.first_covered_ = *previous_first;
+  result.confirmed_at_ = confirmed_at;
+  result.behind_since_ = behind_since;
+  if (!sent.has_value() || *sent <= confirmed_at) {
+    return result;
+  }
+  result.behind_since_ = behind_since.value_or(*sent);
+  if (*sent - *result.behind_since_ >= kMoveBackAfter) {
+    result.first_covered_ = listed;
+    result.behind_since_ = std::nullopt;
+    result.confirmed_at_ = *sent;
+  }
+  return result;
 }
 
 bool gps_overlay_selected(passed_stop_update_context const& ctx,
@@ -278,23 +399,24 @@ std::vector<trip_update_position> trip_update_positions(
           td.has_start_time())) {
       continue;  // nigiri cannot resolve it either
     }
-    auto const& first = update.stop_time_update(0);
-    if (!first.has_stop_sequence() && !first.has_stop_id()) {
-      continue;
+    auto stops = std::vector<trip_update_position::listed_stop>{};
+    for (auto const& stop : update.stop_time_update()) {
+      stops.push_back({.sequence_ = stop.has_stop_sequence()
+                                        ? std::optional{stop.stop_sequence()}
+                                        : std::nullopt,
+                       .id_ = stop.has_stop_id()
+                                  ? std::optional{stop.stop_id()}
+                                  : std::nullopt});
     }
     positions.push_back(
         {.src_ = src,
          .trip_ = update.trip(),
-         .first_stop_sequence_ = first.has_stop_sequence()
-                                     ? std::optional{first.stop_sequence()}
-                                     : std::nullopt,
-         .first_stop_id_ = first.has_stop_id()
-                               ? std::optional{first.stop_id()}
-                               : std::nullopt,
+         .stops_ = std::move(stops),
          .reported_at_seconds_ =
              update.timestamp() != 0U
                  ? std::optional{static_cast<std::int64_t>(update.timestamp())}
-                 : header_timestamp});
+                 : header_timestamp,
+         .vehicle_ = update.vehicle()});
   }
   return positions;
 }
@@ -312,41 +434,52 @@ passed_stop_store update_passed_stops(
     n::rt_timetable& rtt,
     std::span<trip_update_position const> const positions) {
   auto store = passed_stop_store{};
-  auto resolved = std::vector<resolved_position>{};
   auto unresolvable = std::size_t{0U};
+  struct reported_position {
+    trip_update_position const* update_;
+    resolved_position resolved_;
+  };
+  // With several updates for a trip the last one counts, as for nigiri: the
+  // others must neither freeze events nor say that the vehicle moves back.
+  auto reported = std::map<trip_key, reported_position>{};
   for (auto const& position : positions) {
     // nigiri skips descriptors it cannot resolve (e.g. route-only without
     // start date and time) when applying the feed; one of them must not cost
     // the other trips their passed stops, nor the cycle its publication.
-    auto r = std::optional<resolved_position>{};
     try {
-      r = resolve_position(ctx, rtt, position);
+      auto r = resolve_position(ctx, rtt, position);
+      if (r.has_value()) {
+        auto const key = trip_key{r->run_.t_, r->run_.stop_range_.from_};
+        reported.insert_or_assign(
+            key, reported_position{&position, std::move(*r)});
+      }
     } catch (std::exception const&) {
       ++unresolvable;
-      continue;
     }
-    if (!r.has_value()) {
-      continue;
+  }
+  for (auto const& [key, report] : reported) {
+    auto const& position = *report.update_;
+    auto const& r = report.resolved_;
+    auto const& run = r.run_;
+    store.first_covered_.emplace(key, r.first_covered_);
+    store.confirmed_at_.emplace(key, r.confirmed_at_);
+    if (r.behind_since_.has_value()) {
+      store.behind_since_.emplace(key, *r.behind_since_);
     }
-    auto const& run = r->run_;
-    auto const key = trip_key{run.t_, run.stop_range_.from_};
-    store.first_covered_.insert_or_assign(key, r->first_covered_);
+    // An update without a vehicle is taken to be from the last known one.
+    auto const* vehicle = &position.vehicle_;
+    if (!is_identified(*vehicle) && ctx.previous_ != nullptr) {
+      auto const it = ctx.previous_->vehicles_.find(key);
+      if (it != end(ctx.previous_->vehicles_)) {
+        vehicle = &it->second;
+      }
+    }
+    store.vehicles_.emplace(key, *vehicle);
 
-    auto const previous_first =
-        ctx.previous_ == nullptr
-            ? std::nullopt
-            : [&]() -> std::optional<n::stop_idx_t> {
-          auto const it = ctx.previous_->first_covered_.find(key);
-          return it == end(ctx.previous_->first_covered_)
-                     ? std::nullopt
-                     : std::optional{it->second};
-        }();
-    auto const omitted_at = std::min(
-        position.reported_at_seconds_.value_or(ctx.now_seconds_),
-        ctx.now_seconds_);
+    auto const omitted_at = reported_at(ctx, position);
     auto const trip_id = ctx.tags_.id(
         ctx.tt_, n::rt::frun{ctx.tt_, &rtt, run}[0], n::event_type::kDep);
-    for (auto idx = run.stop_range_.from_; idx < r->first_covered_; ++idx) {
+    for (auto idx = run.stop_range_.from_; idx < r.first_covered_; ++idx) {
       for (auto const ev : {n::event_type::kArr, n::event_type::kDep}) {
         if (ev == n::event_type::kArr && idx == run.stop_range_.from_) {
           continue;  // belongs to the previous trip of the block
@@ -360,20 +493,21 @@ passed_stop_store update_passed_stops(
           continue;
         }
         // Only stops the feed still described last cycle get frozen: their
-        // last published time is a real prediction, not the schedule.
-        if (!previous_first.has_value() || idx < *previous_first ||
+        // last published time is a real prediction, not the schedule. Another
+        // vehicle's prediction is not a passage of this one.
+        if (!r.previous_first_.has_value() || idx < *r.previous_first_ ||
             ctx.previous_rtt_ == nullptr) {
           continue;
         }
-        if (auto const frozen = freeze(ctx, *r, idx, ev, trip_id, omitted_at);
+        if (auto const frozen = freeze(ctx, r, idx, ev, trip_id, omitted_at);
             frozen.has_value()) {
           store.events_.insert_or_assign(k, *frozen);
         }
       }
     }
-    resolved.emplace_back(std::move(*r));
   }
-  for (auto const& position : resolved) {
+  for (auto const& [key, report] : reported) {
+    auto const& position = report.resolved_;
     if (position.first_covered_ != position.run_.stop_range_.from_) {
       apply(ctx, rtt, position, store);
     }

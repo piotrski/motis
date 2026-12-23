@@ -31,14 +31,19 @@ namespace motis {
 struct tag_lookup;
 
 // Where a GTFS-RT TripUpdate starts: feeds such as ZTP Kraków only describe
-// the stops a vehicle has not passed yet, so the first stop time update marks
-// the vehicle's position on its trip.
+// the stops a vehicle has not passed yet, so the first stop time update that is
+// for a stop of the trip marks the vehicle's position on it.
 struct trip_update_position {
+  struct listed_stop {
+    std::optional<std::uint32_t> sequence_{};
+    std::optional<std::string> id_{};
+  };
+
   nigiri::source_idx_t src_{nigiri::source_idx_t::invalid()};
   transit_realtime::TripDescriptor trip_{};
-  std::optional<std::uint32_t> first_stop_sequence_{};
-  std::optional<std::string> first_stop_id_{};
+  std::vector<listed_stop> stops_{};
   std::optional<std::int64_t> reported_at_seconds_{};
+  transit_realtime::VehicleDescriptor vehicle_{};
 };
 
 [[nodiscard]] std::vector<trip_update_position> trip_update_positions(
@@ -89,6 +94,15 @@ struct passed_stop_store {
   // Only stops covered in the previous cycle can be frozen, so stops passed
   // before MOTIS saw the trip never get a made-up time.
   std::map<trip_key, nigiri::stop_idx_t> first_covered_{};
+  // The vehicle each position belongs to. Another vehicle on the trip has a
+  // position of its own.
+  std::map<trip_key, transit_realtime::VehicleDescriptor> vehicles_{};
+  // Since when (report time as sent, which can be in the future) the feed has
+  // had a trip's vehicle further back than its position here.
+  std::map<trip_key, std::int64_t> behind_since_{};
+  // Report time as sent of the newest report that had the vehicle at its
+  // position or further on. Older ones cannot move it back.
+  std::map<trip_key, std::int64_t> confirmed_at_{};
 };
 
 struct passed_stop_update_context {
