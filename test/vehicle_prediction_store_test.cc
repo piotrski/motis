@@ -58,6 +58,26 @@ TEST(vehicle_prediction_store, bounds_expires_deduplicates_and_finds) {
           "feed_trip", 3U, 290, vehicle_prediction_event_type::kArrival));
 }
 
+// The old unstable sort left this choice unspecified; the first entry wins.
+TEST(vehicle_prediction_store,
+     duplicates_seen_at_the_same_time_keep_the_first) {
+  auto first = entry(1U, 3U, 99);
+  auto second = entry(1U, 3U, 99);
+  second.effective_.delay_seconds_ = 20;
+  second.effective_.source_ = vehicle_prediction_source::kGps;
+  auto const store = vehicle_prediction_diagnostics_store::build(
+      true, {first, second}, 100, {.max_age_seconds_ = 10, .max_entries_ = 2U});
+  ASSERT_NE(nullptr, store);
+  ASSERT_EQ(1U, store->size());
+  EXPECT_EQ(10, store->entries_.front().effective_.delay_seconds_);
+
+  auto const reversed = vehicle_prediction_diagnostics_store::build(
+      true, {second, first}, 100, {.max_age_seconds_ = 10, .max_entries_ = 2U});
+  ASSERT_NE(nullptr, reversed);
+  ASSERT_EQ(1U, reversed->size());
+  EXPECT_EQ(20, reversed->entries_.front().effective_.delay_seconds_);
+}
+
 TEST(vehicle_prediction_store, event_lookup_distinguishes_repeated_times) {
   auto first = entry(1U, 2U, 100);
   auto second = entry(1U, 3U, 100);

@@ -202,8 +202,8 @@ TEST(motis, coalesce_equivalent_stops) {
   EXPECT_EQ(stop_times_on_res.stopTimes_.size(),
             stop_times_canonical_res.stopTimes_.size());
   EXPECT_EQ("a_RM", stop_times_on_res.stopTimes_.front().place_.stopId_);
-  EXPECT_EQ("a_RM", stop_times_on_res.stopTimes_.front().tripFrom_.stopId_);
-  EXPECT_EQ("a_TS", stop_times_on_res.stopTimes_.front().tripTo_.stopId_);
+  EXPECT_EQ("a_RM", stop_times_on_res.stopTimes_.front().tripFrom_->stopId_);
+  EXPECT_EQ("a_TS", stop_times_on_res.stopTimes_.front().tripTo_->stopId_);
 
   auto const geocode_res = geocode_on("/api/v1/geocode?text=Rondo%20Mogilskie");
   auto const rondo =
@@ -212,6 +212,21 @@ TEST(motis, coalesce_equivalent_stops) {
   EXPECT_EQ(1, std::count_if(begin(geocode_res), end(geocode_res), [](api::Match const& m) {
               return m.id_ == "a_RM";
             }));
+  EXPECT_EQ("01", rondo->track_);
+
+  auto const poles = geocode_on("/api/v1/geocode?text=Shared%20Pole");
+  auto const pole = utl::find_if(
+      poles, [](api::Match const& m) { return m.id_ == "a_SP1"; });
+  ASSERT_NE(end(poles), pole);
+  EXPECT_EQ("01", pole->track_);
+
+  auto const without_platform =
+      geocode_on("/api/v1/geocode?text=No%20Platform");
+  ASSERT_FALSE(without_platform.empty());
+  for (auto const& match : without_platform) {
+    EXPECT_FALSE(match.track_.has_value());
+  }
+
   ASSERT_TRUE(rondo->modes_.has_value());
   EXPECT_NE(end(*rondo->modes_), utl::find(*rondo->modes_, api::ModeEnum::BUS));
   EXPECT_NE(end(*rondo->modes_),
