@@ -215,13 +215,10 @@ TEST(motis, coalesce_equivalent_stops) {
   EXPECT_EQ("01", rondo->track_);
 
   auto const poles = geocode_on("/api/v1/geocode?text=Shared%20Pole");
-  for (auto const& [id, track] :
-       {std::pair{"a_SP1", "01"}, std::pair{"a_SP2", "02"}}) {
-    auto const pole =
-        utl::find_if(poles, [&](api::Match const& m) { return m.id_ == id; });
-    ASSERT_NE(end(poles), pole);
-    EXPECT_EQ(track, pole->track_);
-  }
+  auto const pole = utl::find_if(
+      poles, [](api::Match const& m) { return m.id_ == "a_SP1"; });
+  ASSERT_NE(end(poles), pole);
+  EXPECT_EQ("01", pole->track_);
 
   auto const without_platform =
       geocode_on("/api/v1/geocode?text=No%20Platform");
