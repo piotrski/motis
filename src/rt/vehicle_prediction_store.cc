@@ -1,6 +1,8 @@
 #include "motis/rt/vehicle_prediction_store.h"
 
 #include <algorithm>
+#include <compare>
+#include <iterator>
 #include <ranges>
 #include <tuple>
 #include <utility>
@@ -11,9 +13,10 @@
 namespace motis {
 namespace {
 
-auto key(vehicle_prediction_diagnostic_entry const& x) {
-  return std::tuple{x.transport_, x.trip_id_, x.static_stop_sequence_,
-                    x.scheduled_timestamp_seconds_, x.event_type_};
+// References only: comparing must not copy the trip id.
+auto key_tie(vehicle_prediction_diagnostic_key const& x) {
+  return std::tie(x.transport_, x.trip_id_, x.static_stop_sequence_,
+                  x.scheduled_timestamp_seconds_, x.event_type_);
 }
 
 auto transport_entries(
@@ -51,6 +54,18 @@ std::optional<unsigned> static_stop_sequence(
   auto it = begin(sequences);
   std::advance(it, static_cast<std::ptrdiff_t>(stop - match->second.from_));
   return static_cast<unsigned>(*it);
+}
+
+vehicle_prediction_diagnostic_key diagnostic_key(
+    vehicle_prediction_diagnostic_entry const& x) {
+  return {.transport_ = x.transport_,
+          .trip_id_ = x.trip_id_,
+          .static_stop_sequence_ = x.static_stop_sequence_,
+          .scheduled_timestamp_seconds_ = x.scheduled_timestamp_seconds_,
+          .event_type_ = x.event_type_,
+          .observed_at_seconds_ = x.observed_at_seconds_,
+          .effective_gps_ =
+              x.effective_.source_ == vehicle_prediction_source::kGps};
 }
 
 prediction_candidate_diagnostic resolve_effective_prediction(
@@ -91,33 +106,67 @@ vehicle_prediction_diagnostics_store::build(
   if (!enabled) {
     return nullptr;
   }
-  std::erase_if(entries, [&](auto const& x) {
-    return x.transport_ == nigiri::transport::invalid() || x.trip_id_.empty() ||
-           now_seconds < x.observed_at_seconds_ ||
-           now_seconds - x.observed_at_seconds_ > policy.max_age_seconds_;
-  });
-  std::ranges::sort(entries, [](auto const& a, auto const& b) {
-    if (key(a) != key(b)) {
-      return key(a) < key(b);
-    }
-    return a.observed_at_seconds_ > b.observed_at_seconds_;
-  });
-  entries.erase(std::unique(begin(entries), end(entries),
-                            [](auto const& a, auto const& b) {
-                              return key(a) == key(b);
-                            }),
-                end(entries));
-  if (entries.size() > policy.max_entries_) {
-    std::ranges::stable_sort(entries, [](auto const& a, auto const& b) {
-      return a.effective_.source_ == vehicle_prediction_source::kGps &&
-             b.effective_.source_ != vehicle_prediction_source::kGps;
-    });
-    entries.resize(policy.max_entries_);
-    std::ranges::sort(entries, {}, key);
+  auto keys = std::vector<vehicle_prediction_diagnostic_key>{};
+  keys.reserve(entries.size());
+  for (auto const& entry : entries) {
+    keys.push_back(diagnostic_key(entry));
   }
+  auto const kept = retained(keys, now_seconds, policy);
   auto store = std::make_unique<vehicle_prediction_diagnostics_store>();
-  store->entries_ = std::move(entries);
+  store->entries_.reserve(kept.size());
+  for (auto const i : kept) {
+    store->entries_.push_back(std::move(entries[i]));
+  }
   return store;
+}
+
+std::vector<std::size_t> vehicle_prediction_diagnostics_store::retained(
+    std::span<vehicle_prediction_diagnostic_key const> const keys,
+    std::int64_t const now_seconds,
+    limits const policy) {
+  auto order = std::vector<std::size_t>{};
+  order.reserve(keys.size());
+  for (auto i = std::size_t{0U}; i != keys.size(); ++i) {
+    auto const& x = keys[i];
+    if (x.transport_ == nigiri::transport::invalid() || x.trip_id_.empty() ||
+        now_seconds < x.observed_at_seconds_ ||
+        now_seconds - x.observed_at_seconds_ > policy.max_age_seconds_) {
+      continue;
+    }
+    order.push_back(i);
+  }
+  std::ranges::sort(order, [&](std::size_t const a, std::size_t const b) {
+    auto const& x = keys[a];
+    auto const& y = keys[b];
+    if (auto const cmp = key_tie(x) <=> key_tie(y); cmp != 0) {
+      return cmp < 0;
+    }
+    if (x.observed_at_seconds_ != y.observed_at_seconds_) {
+      return x.observed_at_seconds_ > y.observed_at_seconds_;
+    }
+    return a < b;
+  });
+  order.erase(std::unique(begin(order), end(order),
+                          [&](std::size_t const a, std::size_t const b) {
+                            return key_tie(keys[a]) == key_tie(keys[b]);
+                          }),
+              end(order));
+  if (order.size() > policy.max_entries_) {
+    auto const gps_end = std::stable_partition(
+        begin(order), end(order),
+        [&](std::size_t const i) { return keys[i].effective_gps_; });
+    auto const gps =
+        std::min(static_cast<std::size_t>(std::distance(begin(order), gps_end)),
+                 policy.max_entries_);
+    order.resize(policy.max_entries_);
+    // Both partitions are still in key order and keys are unique.
+    std::inplace_merge(
+        begin(order), std::next(begin(order), static_cast<std::ptrdiff_t>(gps)),
+        end(order), [&](std::size_t const a, std::size_t const b) {
+          return key_tie(keys[a]) < key_tie(keys[b]);
+        });
+  }
+  return order;
 }
 
 vehicle_prediction_diagnostic_entry const*

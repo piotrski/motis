@@ -152,8 +152,8 @@
 							<span class="leading-none">
 								{stopTime.headsign}
 								{#if !stopTime.headsign}
-									{stopTime.tripTo.name}
-								{:else if !stopTime.tripTo.name.startsWith(stopTime.headsign)}
+									{stopTime.tripTo?.name}
+								{:else if stopTime.tripTo && !stopTime.tripTo.name.startsWith(stopTime.headsign)}
 									<span class="stroke-muted-foreground">({stopTime.tripTo.name})</span>
 								{/if}
 							</span>

@@ -6,7 +6,11 @@
 #include <limits>
 #include <memory>
 #include <set>
+#include <string>
+#include <string_view>
 
+#include "boost/algorithm/string/case_conv.hpp"
+#include "boost/algorithm/string/trim.hpp"
 #include "boost/json.hpp"
 #include "date/date.h"
 
@@ -472,6 +476,11 @@ struct rt_ev_iterator : public ev_iterator {
   bool finished_{false};
 };
 
+std::string normalize_track(std::string_view const track) {
+  return boost::algorithm::to_lower_copy(
+      boost::algorithm::trim_copy(std::string{track}));
+}
+
 std::vector<n::rt::run> get_events(
     std::vector<n::location_idx_t> const& locations,
     n::timetable const& tt,
@@ -797,6 +806,19 @@ api::stoptimes_response stop_times::operator()(
   }
   utl::erase_duplicates(locations);
 
+  auto const wanted_track = query.track_.transform(normalize_track)
+                                .and_then([](std::string const& track) {
+                                  return track.empty() ? std::nullopt
+                                                       : std::optional{track};
+                                });
+  auto const is_other_track = [&](n::location_idx_t const l) {
+    return wanted_track.has_value() &&
+           normalize_track(tt_.translate(
+               query.language_, tt_.locations_.platform_codes_.at(l))) !=
+               *wanted_track;
+  };
+  std::erase_if(locations, is_other_track);
+
   auto const rt = std::atomic_load(&rt_);
   auto const rtt = rt->rtt_.get();
   auto const ev_type =
@@ -902,6 +924,7 @@ api::stoptimes_response stop_times::operator()(
         utl::concat(fallback_locations, tt_.locations_.children_[c]);
       }
       utl::erase_duplicates(fallback_locations);
+      std::erase_if(fallback_locations, is_other_track);
 
       auto fallback_events = get_events(
           fallback_locations, tt_, rtt, time, ev_type, dir,
@@ -1033,12 +1056,19 @@ api::stoptimes_response stop_times::operator()(
                 .mode_ = to_mode(s.get_clasz(ev_type), api_version),
                 .realTime_ = r.is_rt(),
                 .headsign_ = std::string{s.direction(lang, ev_type)},
-                .tripFrom_ = to_place(&tt_, &tags_, canonical_stop_registry_,
-                                      w_, pl_, matches_, ae_, tz_, lang,
-                                      s.get_first_trip_stop(ev_type)),
-                .tripTo_ = to_place(&tt_, &tags_, canonical_stop_registry_, w_,
-                                    pl_, matches_, ae_, tz_, lang,
-                                    s.get_last_trip_stop(ev_type)),
+                .tripFrom_ =
+                    query.compact_
+                        ? std::nullopt
+                        : std::optional{to_place(
+                              &tt_, &tags_, canonical_stop_registry_, w_, pl_,
+                              matches_, ae_, tz_, lang,
+                              s.get_first_trip_stop(ev_type))},
+                .tripTo_ = query.compact_
+                               ? std::nullopt
+                               : std::optional{to_place(
+                                     &tt_, &tags_, canonical_stop_registry_,
+                                     w_, pl_, matches_, ae_, tz_, lang,
+                                     s.get_last_trip_stop(ev_type))},
                 .agencyId_ =
                     std::string{tt_.strings_.try_get(agency.id_).value_or("?")},
                 .agencyName_ = std::string{tt_.translate(lang, agency.name_)},
@@ -1068,7 +1098,10 @@ api::stoptimes_response stop_times::operator()(
                                    : api::PickupDropoffTypeEnum::NOT_ALLOWED,
                 .cancelled_ = stop_cancelled,
                 .tripCancelled_ = run_cancelled,
-                .source_ = fmt::format("{}", fmt::streamed(fr.dbg())),
+                .source_ = query.compact_
+                               ? std::nullopt
+                               : std::optional{fmt::format(
+                                     "{}", fmt::streamed(fr.dbg()))},
                 .selectedPrediction_ =
                     api_version >= 6
                         ? std::optional{selected_prediction(
