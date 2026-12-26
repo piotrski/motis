@@ -154,8 +154,11 @@ TEST(motis, stop_times) {
     auto const& ice = res.stopTimes_[0];
     EXPECT_EQ(api::ModeEnum::HIGHSPEED_RAIL, ice.mode_);
     EXPECT_EQ("20190501_00:35_test_ICE", ice.tripId_);
-    EXPECT_EQ("test_DA_10", ice.tripFrom_.stopId_);
-    EXPECT_EQ("test_FFM_12", ice.tripTo_.stopId_);
+    ASSERT_TRUE(ice.tripFrom_.has_value());
+    ASSERT_TRUE(ice.tripTo_.has_value());
+    EXPECT_EQ("test_DA_10", ice.tripFrom_->stopId_);
+    EXPECT_EQ("test_FFM_12", ice.tripTo_->stopId_);
+    EXPECT_TRUE(ice.source_.has_value());
     EXPECT_EQ("ICE", ice.displayName_);
     EXPECT_EQ("FFM Hbf", ice.headsign_);
     EXPECT_EQ("test_ICE", ice.routeId_);
@@ -171,8 +174,10 @@ TEST(motis, stop_times) {
         api::ModeEnum::SUBWAY,
         sbahn.mode_);  // mode can't change with block_id so sticks from U4
     EXPECT_EQ("20190501_01:15_test_S3", sbahn.tripId_);
-    EXPECT_EQ("test_FFM_101", sbahn.tripFrom_.stopId_);
-    EXPECT_EQ("test_FFM_10", sbahn.tripTo_.stopId_);
+    ASSERT_TRUE(sbahn.tripFrom_.has_value());
+    ASSERT_TRUE(sbahn.tripTo_.has_value());
+    EXPECT_EQ("test_FFM_101", sbahn.tripFrom_->stopId_);
+    EXPECT_EQ("test_FFM_10", sbahn.tripTo_->stopId_);
     EXPECT_EQ("S3", sbahn.displayName_);
     EXPECT_EQ("FFM Hbf", sbahn.headsign_);
     EXPECT_EQ("test_S3", sbahn.routeId_);
@@ -185,6 +190,35 @@ TEST(motis, stop_times) {
     for (auto const& stop_time : res.stopTimes_) {
       EXPECT_FALSE(stop_time.selectedPrediction_.has_value());
     }
+
+    auto const compact = stop_times(
+        "/api/v5/stoptimes?stopId=test_FFM_10"
+        "&time=2019-04-30T23:30:00.000Z"
+        "&arriveBy=true"
+        "&n=3"
+        "&language=de"
+        "&fetchStops=true"
+        "&compact=true");
+    EXPECT_EQ(res.place_, compact.place_);
+    EXPECT_EQ(res.previousPageCursor_, compact.previousPageCursor_);
+    EXPECT_EQ(res.nextPageCursor_, compact.nextPageCursor_);
+    ASSERT_EQ(res.stopTimes_.size(), compact.stopTimes_.size());
+    for (auto i = 0U; i != res.stopTimes_.size(); ++i) {
+      auto expected = res.stopTimes_[i];
+      expected.tripFrom_.reset();
+      expected.tripTo_.reset();
+      expected.source_.reset();
+      EXPECT_EQ(expected, compact.stopTimes_[i]);
+    }
+    auto const compact_json =
+        json::value_from(compact.stopTimes_.front()).as_object();
+    EXPECT_FALSE(compact_json.contains("tripFrom"));
+    EXPECT_FALSE(compact_json.contains("tripTo"));
+    EXPECT_FALSE(compact_json.contains("source"));
+    auto const full_json = json::value_from(res.stopTimes_.front()).as_object();
+    EXPECT_TRUE(full_json.contains("tripFrom"));
+    EXPECT_TRUE(full_json.contains("tripTo"));
+    EXPECT_TRUE(full_json.contains("source"));
 
     auto const [ice_run, _] =
         d.tags_->get_trip(*d.tt_, d.rt_->rtt_.get(), ice.tripId_);
@@ -258,6 +292,18 @@ TEST(motis, stop_times) {
     EXPECT_TRUE(
         v6.stopTimes_.front().selectedPrediction_->time_.ends_with(":52:01Z"));
     EXPECT_FALSE(v6.nextPageCursor_.contains('|'));
+    auto const v6_compact = stop_times(
+        "/api/v6/stoptimes?stopId=test_FFM_10"
+        "&time=2019-04-30T23:30:00.000Z"
+        "&arriveBy=true&n=3&compact=true");
+    ASSERT_EQ(v6.stopTimes_.size(), v6_compact.stopTimes_.size());
+    for (auto i = 0U; i != v6.stopTimes_.size(); ++i) {
+      auto expected = v6.stopTimes_[i];
+      expected.tripFrom_.reset();
+      expected.tripTo_.reset();
+      expected.source_.reset();
+      EXPECT_EQ(expected, v6_compact.stopTimes_[i]);
+    }
     auto const v6_next = stop_times(fmt::format(
         "/api/v6/stoptimes?stopId=test_FFM_10&arriveBy=true&n=3&pageCursor={}",
         v6.nextPageCursor_));

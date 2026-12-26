@@ -202,8 +202,8 @@ TEST(motis, coalesce_equivalent_stops) {
   EXPECT_EQ(stop_times_on_res.stopTimes_.size(),
             stop_times_canonical_res.stopTimes_.size());
   EXPECT_EQ("a_RM", stop_times_on_res.stopTimes_.front().place_.stopId_);
-  EXPECT_EQ("a_RM", stop_times_on_res.stopTimes_.front().tripFrom_.stopId_);
-  EXPECT_EQ("a_TS", stop_times_on_res.stopTimes_.front().tripTo_.stopId_);
+  EXPECT_EQ("a_RM", stop_times_on_res.stopTimes_.front().tripFrom_->stopId_);
+  EXPECT_EQ("a_TS", stop_times_on_res.stopTimes_.front().tripTo_->stopId_);
 
   auto const geocode_res = geocode_on("/api/v1/geocode?text=Rondo%20Mogilskie");
   auto const rondo =

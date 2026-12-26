@@ -630,13 +630,13 @@ export type StopTime = {
      */
     headsign: string;
     /**
-     * first stop of this trip
+     * first stop of this trip, always present unless `compact=true`
      */
-    tripFrom: Place;
+    tripFrom?: Place;
     /**
-     * final stop of this trip
+     * final stop of this trip, always present unless `compact=true`
      */
-    tripTo: Place;
+    tripTo?: Place;
     agencyId: string;
     agencyName: string;
     agencyUrl: string;
@@ -678,9 +678,9 @@ export type StopTime = {
      */
     tripCancelled: boolean;
     /**
-     * Filename and line number where this trip is from
+     * Filename and line number where this trip is from, always present unless `compact=true`
      */
-    source: string;
+    source?: string;
     /**
      * Exact selected event prediction. Present on v6 responses and
      * omitted from legacy API versions.
