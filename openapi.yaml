@@ -2159,6 +2159,12 @@ paths:
         - name: exactRadius
           in: query
           schema: {type: boolean, default: false}
+        - name: track
+          in: query
+          schema: {type: string}
+          description: |
+            Optional. Only return events at stops whose track (`place.track`) equals this value,
+            ignoring case and surrounding whitespace. Applied before `n`, so `n` counts matching events only.
         - name: fetchStops
           in: query
           schema: {type: boolean}
@@ -2334,6 +2340,15 @@ paths:
             
             If set to `true`, only stations that are phyiscally in the radius are considered.
             If set to `false`, additionally to the stations in the radius, equivalences with the same name and children are considered.
+
+        - name: track
+          in: query
+          schema:
+            type: string
+          required: false
+          description: |
+            Optional. Only return events at stops whose track (`place.track`) equals this value,
+            ignoring case and surrounding whitespace. Applied before `n`, so `n` counts matching events only.
 
         - name: fetchStops
           in: query

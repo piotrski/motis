@@ -547,6 +547,57 @@ TEST(motis, stop_times) {
   }
 
   {
+    auto const at_track = [&](std::string_view const track,
+                              std::string_view const n) {
+      return stop_times(
+          std::format("/api/v6/stoptimes?stopId=test_FFM_10"
+                      "&time=2019-04-30T22:00:00.000Z"
+                      "&arriveBy=true"
+                      "&n={}"
+                      "{}",
+                      n, track));
+    };
+    auto const trips = [](api::stoptimes_response const& res,
+                          std::optional<std::string_view> const track) {
+      auto ids = std::vector<std::string>{};
+      for (auto const& x : res.stopTimes_) {
+        if (!track.has_value() || x.place_.track_ == *track) {
+          ids.emplace_back(x.tripId_);
+        }
+      }
+      return ids;
+    };
+
+    auto const every_track = at_track("", "50");
+    for (auto const track : {"10"sv, "12"sv, "101"sv}) {
+      auto const filtered = at_track(std::format("&track={}", track), "50");
+      EXPECT_FALSE(filtered.stopTimes_.empty());
+      EXPECT_EQ(trips(every_track, track), trips(filtered, std::nullopt));
+    }
+
+    auto const first_only = at_track("&track=10", "1");
+    ASSERT_EQ(1, first_only.stopTimes_.size());
+    EXPECT_EQ("10", first_only.stopTimes_[0].place_.track_);
+
+    EXPECT_EQ(1, at_track("&track=%2012%20", "50").stopTimes_.size());
+    EXPECT_TRUE(at_track("&track=99", "50").stopTimes_.empty());
+  }
+
+  {
+    auto const u4 = [&](std::string_view const track) {
+      return stop_times(
+                 std::format("/api/v6/stoptimes?stopId=test_de:6412:10:6:1"
+                             "&time=2019-04-30T22:00:00.000Z"
+                             "&n=50"
+                             "&track={}",
+                             track))
+          .stopTimes_.size();
+    };
+    EXPECT_EQ(1, u4("U4"));
+    EXPECT_EQ(1, u4("u4"));
+  }
+
+  {
     auto const exact_platform = stop_times(
         "/api/v5/stoptimes?stopId=test_FFM_12"
         "&time=2019-04-30T23:30:00.000Z"
