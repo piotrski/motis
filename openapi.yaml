@@ -3596,7 +3596,8 @@ components:
           type: number
         track:
           description: |
-            platform code of a stop, the same value as `track` in `Place`; absent when the stop has none
+            platform code of a stop in the default language, the same value as `track` in the `place` of a
+            stoptimes response for this stop; absent when the stop has none
           type: string
 
     ElevationCosts:
