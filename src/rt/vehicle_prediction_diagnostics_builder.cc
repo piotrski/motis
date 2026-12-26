@@ -127,7 +127,7 @@ build_vehicle_prediction_diagnostics(
     }
     for (auto const [event_idx, event] :
          utl::enumerate(batch.diagnostic_events_)) {
-      for (auto const [event_type, scheduled] :
+      for (auto const& [event_type, scheduled] :
            {std::pair{vehicle_prediction_event_type::kArrival,
                       event.scheduled_arrival_timestamp_seconds_},
             std::pair{vehicle_prediction_event_type::kDeparture,
