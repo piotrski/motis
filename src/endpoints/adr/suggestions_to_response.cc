@@ -59,6 +59,7 @@ api::geocode_response suggestions_to_response(
     auto id = std::string{};
     auto level = std::optional<double>{};
     auto category = std::optional<std::string>{};
+    auto track = std::optional<std::string>{};
     utl::visit(
         s.location_,
         [&](a::place_idx_t const p) {
@@ -72,6 +73,12 @@ api::geocode_response suggestions_to_response(
               auto const canonical = csr == nullptr ? nullptr : csr->get(l);
               level = get_level(w, pl, matches, l);
               id = canonical == nullptr ? tags->id(*tt, l) : canonical->stop_id_;
+              auto const platform_code =
+                  tt->get_default_translation(tt->locations_.platform_codes_.at(
+                      canonical == nullptr ? l : canonical->representative_));
+              if (!platform_code.empty()) {
+                track = std::string{platform_code};
+              }
               if (canonical != nullptr) {
                 modes = canonical->modes_;
                 importance = canonical->importance_;
@@ -171,7 +178,8 @@ api::geocode_response suggestions_to_response(
         .areas_ = std::move(api_areas),
         .score_ = s.score_,
         .modes_ = std::move(modes),
-        .importance_ = importance};
+        .importance_ = importance,
+        .track_ = std::move(track)};
   });
 
   auto seen_ids = std::unordered_set<std::string>{};
