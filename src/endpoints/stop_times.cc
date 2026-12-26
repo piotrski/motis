@@ -913,8 +913,7 @@ api::stoptimes_response stop_times::operator()(
                            window_origin_seconds, api_version >= 6 ? 60 : 0,
                            include_event);
 
-  if (events.empty() && !wanted_track.has_value() && query.exactRadius_ &&
-      query_stop.has_value() &&
+  if (events.empty() && query.exactRadius_ && query_stop.has_value() &&
       query.stopId_.has_value()) {
     auto const x = *query_stop;
     auto const l = tt_.locations_.get_root_idx(x);
@@ -925,6 +924,7 @@ api::stoptimes_response stop_times::operator()(
         utl::concat(fallback_locations, tt_.locations_.children_[c]);
       }
       utl::erase_duplicates(fallback_locations);
+      std::erase_if(fallback_locations, is_other_track);
 
       auto fallback_events = get_events(
           fallback_locations, tt_, rtt, time, ev_type, dir,
