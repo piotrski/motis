@@ -551,7 +551,7 @@ TEST(motis, stop_times) {
                               std::string_view const n) {
       return stop_times(
           std::format("/api/v6/stoptimes?stopId=test_FFM_10"
-                      "&time=2019-04-30T22:00:00.000Z"
+                      "&time=2019-04-30T23:30:00.000Z"
                       "&arriveBy=true"
                       "&n={}"
                       "{}",
@@ -575,9 +575,12 @@ TEST(motis, stop_times) {
       EXPECT_EQ(trips(every_track, track), trips(filtered, std::nullopt));
     }
 
-    auto const first_only = at_track("&track=10", "1");
+    auto const unfiltered_first = at_track("", "1");
+    ASSERT_EQ(1, unfiltered_first.stopTimes_.size());
+    EXPECT_EQ("10", unfiltered_first.stopTimes_[0].place_.track_);
+    auto const first_only = at_track("&track=12", "1");
     ASSERT_EQ(1, first_only.stopTimes_.size());
-    EXPECT_EQ("10", first_only.stopTimes_[0].place_.track_);
+    EXPECT_EQ("12", first_only.stopTimes_[0].place_.track_);
 
     EXPECT_EQ(1, at_track("&track=%2012%20", "50").stopTimes_.size());
     EXPECT_TRUE(at_track("&track=99", "50").stopTimes_.empty());
