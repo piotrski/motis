@@ -130,6 +130,26 @@ This fork keeps `master` close to `upstream/master` and carries deployable runti
   - `motis-test --gtest_filter='motis_vehicle_stream.*'`
   - `motis-test --gtest_filter='motis.config*:motis_rt_update.*'`
 
+### Stoptimes and geocode options for the Transit app
+
+- Status: fork-only
+- Source: `feat/stoptimes-track` (PR #72), `feat/geocode-track` (PR #73), `feat/stoptimes-compact` (PR #74)
+- Purpose: smaller and fewer responses for the app
+- API:
+  - `stoptimes` takes `track`: only events at stops with that platform code, applied before `n`. The exact child fallback above applies the same filter.
+  - `stoptimes` takes `compact` (default `false`): leaves out `tripFrom`, `tripTo` and `source`. They are no longer `required` in the schema.
+  - `geocode` stop matches carry an optional `track`, the platform code of the stop whose id is returned.
+- Tests to run:
+  - `motis-test --gtest_filter='motis.stop_times:motis.coalesce_equivalent_stops'`
+
+### Prediction diagnostics only for retained entries
+
+- Status: fork-only
+- Source: `perf/rt-diagnostics` (PR #68), `src/rt/vehicle_prediction_diagnostics_builder.cc`
+- Purpose: choose the entries the diagnostics store keeps before copying them, so an RT cycle does not build millions of entries it then drops. The stored result does not change.
+- Tests to run:
+  - `motis-test --gtest_filter='vehicle_prediction*.*'`
+
 ## Resolved Upstream
 
 ### Modes on `Place`
