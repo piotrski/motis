@@ -3594,6 +3594,10 @@ components:
         importance:
           description: importance of a stop, normalized from [0, 1]
           type: number
+        track:
+          description: |
+            platform code of a stop, the same value as `track` in `Place`; absent when the stop has none
+          type: string
 
     ElevationCosts:
       description: |

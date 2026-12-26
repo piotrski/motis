@@ -212,6 +212,24 @@ TEST(motis, coalesce_equivalent_stops) {
   EXPECT_EQ(1, std::count_if(begin(geocode_res), end(geocode_res), [](api::Match const& m) {
               return m.id_ == "a_RM";
             }));
+  EXPECT_EQ("01", rondo->track_);
+
+  auto const poles = geocode_on("/api/v1/geocode?text=Shared%20Pole");
+  for (auto const& [id, track] :
+       {std::pair{"a_SP1", "01"}, std::pair{"a_SP2", "02"}}) {
+    auto const pole =
+        utl::find_if(poles, [&](api::Match const& m) { return m.id_ == id; });
+    ASSERT_NE(end(poles), pole);
+    EXPECT_EQ(track, pole->track_);
+  }
+
+  auto const without_platform =
+      geocode_on("/api/v1/geocode?text=No%20Platform");
+  ASSERT_FALSE(without_platform.empty());
+  for (auto const& match : without_platform) {
+    EXPECT_FALSE(match.track_.has_value());
+  }
+
   ASSERT_TRUE(rondo->modes_.has_value());
   EXPECT_NE(end(*rondo->modes_), utl::find(*rondo->modes_, api::ModeEnum::BUS));
   EXPECT_NE(end(*rondo->modes_),
