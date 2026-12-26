@@ -2181,6 +2181,12 @@ paths:
             Debug only. Include sparse provider/GPS prediction comparison data.
             The default response is unchanged when this parameter is omitted or false.
           schema: {type: boolean, default: false}
+        - name: compact
+          in: query
+          description: |
+            If `true`, `tripFrom`, `tripTo` and `source` are omitted from every stop time.
+            The default response is unchanged when this parameter is omitted or false.
+          schema: {type: boolean, default: false}
       responses:
         '200':
           description: Exact-second departures or arrivals
@@ -2389,6 +2395,16 @@ paths:
           required: false
           description: |
             Debug only. Include sparse provider/GPS prediction comparison data.
+            The default response is unchanged when this parameter is omitted or false.
+          schema:
+            type: boolean
+            default: false
+
+        - name: compact
+          in: query
+          required: false
+          description: |
+            If `true`, `tripFrom`, `tripTo` and `source` are omitted from every stop time.
             The default response is unchanged when this parameter is omitted or false.
           schema:
             type: boolean
@@ -3916,8 +3932,6 @@ components:
         - mode
         - realTime
         - headsign
-        - tripFrom
-        - tripTo
         - agencyId
         - agencyName
         - agencyUrl
@@ -3931,7 +3945,6 @@ components:
         - pickupDropoffType
         - cancelled
         - tripCancelled
-        - source
       properties:
         place:
           $ref: '#/components/schemas/Place'
@@ -3948,10 +3961,10 @@ components:
             For non-transit legs, null
           type: string
         tripFrom:
-          description: first stop of this trip
+          description: first stop of this trip, always present unless `compact=true`
           $ref: '#/components/schemas/Place'
         tripTo:
-          description: final stop of this trip
+          description: final stop of this trip, always present unless `compact=true`
           $ref: '#/components/schemas/Place'
         agencyId:
           type: string
@@ -4007,7 +4020,7 @@ components:
           description: Whether the entire trip is cancelled due to the realtime situation.
           type: boolean
         source:
-          description: Filename and line number where this trip is from
+          description: Filename and line number where this trip is from, always present unless `compact=true`
           type: string
         selectedPrediction:
           description: |

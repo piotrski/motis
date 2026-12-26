@@ -1033,12 +1033,19 @@ api::stoptimes_response stop_times::operator()(
                 .mode_ = to_mode(s.get_clasz(ev_type), api_version),
                 .realTime_ = r.is_rt(),
                 .headsign_ = std::string{s.direction(lang, ev_type)},
-                .tripFrom_ = to_place(&tt_, &tags_, canonical_stop_registry_,
-                                      w_, pl_, matches_, ae_, tz_, lang,
-                                      s.get_first_trip_stop(ev_type)),
-                .tripTo_ = to_place(&tt_, &tags_, canonical_stop_registry_, w_,
-                                    pl_, matches_, ae_, tz_, lang,
-                                    s.get_last_trip_stop(ev_type)),
+                .tripFrom_ =
+                    query.compact_
+                        ? std::nullopt
+                        : std::optional{to_place(
+                              &tt_, &tags_, canonical_stop_registry_, w_, pl_,
+                              matches_, ae_, tz_, lang,
+                              s.get_first_trip_stop(ev_type))},
+                .tripTo_ = query.compact_
+                               ? std::nullopt
+                               : std::optional{to_place(
+                                     &tt_, &tags_, canonical_stop_registry_,
+                                     w_, pl_, matches_, ae_, tz_, lang,
+                                     s.get_last_trip_stop(ev_type))},
                 .agencyId_ =
                     std::string{tt_.strings_.try_get(agency.id_).value_or("?")},
                 .agencyName_ = std::string{tt_.translate(lang, agency.name_)},
@@ -1068,7 +1075,10 @@ api::stoptimes_response stop_times::operator()(
                                    : api::PickupDropoffTypeEnum::NOT_ALLOWED,
                 .cancelled_ = stop_cancelled,
                 .tripCancelled_ = run_cancelled,
-                .source_ = fmt::format("{}", fmt::streamed(fr.dbg())),
+                .source_ = query.compact_
+                               ? std::nullopt
+                               : std::optional{fmt::format(
+                                     "{}", fmt::streamed(fr.dbg()))},
                 .selectedPrediction_ =
                     api_version >= 6
                         ? std::optional{selected_prediction(
