@@ -581,6 +581,10 @@ TEST(motis, stop_times) {
 
     EXPECT_EQ(1, at_track("&track=%2012%20", "50").stopTimes_.size());
     EXPECT_TRUE(at_track("&track=99", "50").stopTimes_.empty());
+    EXPECT_TRUE(at_track("&track=99&radius=0&exactRadius=true", "1")
+                    .stopTimes_.empty());
+    EXPECT_EQ(every_track.stopTimes_.size(),
+              at_track("&track=%20", "50").stopTimes_.size());
   }
 
   {

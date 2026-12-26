@@ -2164,7 +2164,8 @@ paths:
           schema: {type: string}
           description: |
             Optional. Only return events at stops whose track (`place.track`) equals this value,
-            ignoring case and surrounding whitespace. Applied before `n`, so `n` counts matching events only.
+            ignoring ASCII case and surrounding whitespace. Applied before `n`, so `n` counts matching events only.
+            A blank value is the same as no value.
         - name: fetchStops
           in: query
           schema: {type: boolean}
@@ -2348,7 +2349,8 @@ paths:
           required: false
           description: |
             Optional. Only return events at stops whose track (`place.track`) equals this value,
-            ignoring case and surrounding whitespace. Applied before `n`, so `n` counts matching events only.
+            ignoring ASCII case and surrounding whitespace. Applied before `n`, so `n` counts matching events only.
+            A blank value is the same as no value.
 
         - name: fetchStops
           in: query
