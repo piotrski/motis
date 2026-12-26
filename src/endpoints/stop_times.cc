@@ -6,7 +6,11 @@
 #include <limits>
 #include <memory>
 #include <set>
+#include <string>
+#include <string_view>
 
+#include "boost/algorithm/string/case_conv.hpp"
+#include "boost/algorithm/string/trim.hpp"
 #include "boost/json.hpp"
 #include "date/date.h"
 
@@ -472,6 +476,11 @@ struct rt_ev_iterator : public ev_iterator {
   bool finished_{false};
 };
 
+std::string normalize_track(std::string_view const track) {
+  return boost::algorithm::to_lower_copy(
+      boost::algorithm::trim_copy(std::string{track}));
+}
+
 std::vector<n::rt::run> get_events(
     std::vector<n::location_idx_t> const& locations,
     n::timetable const& tt,
@@ -797,6 +806,19 @@ api::stoptimes_response stop_times::operator()(
   }
   utl::erase_duplicates(locations);
 
+  auto const wanted_track = query.track_.transform(normalize_track)
+                                .and_then([](std::string const& track) {
+                                  return track.empty() ? std::nullopt
+                                                       : std::optional{track};
+                                });
+  auto const is_other_track = [&](n::location_idx_t const l) {
+    return wanted_track.has_value() &&
+           normalize_track(tt_.translate(
+               query.language_, tt_.locations_.platform_codes_.at(l))) !=
+               *wanted_track;
+  };
+  std::erase_if(locations, is_other_track);
+
   auto const rt = std::atomic_load(&rt_);
   auto const rtt = rt->rtt_.get();
   auto const ev_type =
@@ -902,6 +924,7 @@ api::stoptimes_response stop_times::operator()(
         utl::concat(fallback_locations, tt_.locations_.children_[c]);
       }
       utl::erase_duplicates(fallback_locations);
+      std::erase_if(fallback_locations, is_other_track);
 
       auto fallback_events = get_events(
           fallback_locations, tt_, rtt, time, ev_type, dir,
